@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbem</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- ============ title strip (custom, the window has no native frame) ============ -->
+  <header id="titlebar" data-tauri-drag-region>
+    <div class="tb-left">
+      <span class="tb-logo" data-tauri-drag-region><svg viewBox="0 0 256 256" aria-label="Orbem"><path fill="currentColor" d="M129.76 55.75L95.43 183.86C91.4 198.9 84.7 200.7 73.68 189.68L35.9 151.9C19.77 135.77 19.77 120.23 35.9 104.1L96.19 43.81C98.67 41.33 101.88 40 105.38 40L117.67 40C128.81 40 132.64 44.99 129.76 55.75ZM182.32 66.32L220.1 104.1C236.23 120.23 236.23 135.77 220.1 151.9L159.81 212.19C157.33 214.67 154.12 216 150.62 216L138.33 216C127.19 216 123.36 211.01 126.24 200.25L160.57 72.14C164.6 57.1 171.3 55.3 182.32 66.32Z"/></svg></span>
+      <button id="toggle-side" class="tb-btn" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar" data-icon="panel"></button>
+      <button id="tb-back" class="tb-btn" title="Back (Alt+←)" aria-label="Back" data-icon="back" disabled></button>
+      <button id="tb-fwd" class="tb-btn" title="Forward (Alt+→)" aria-label="Forward" data-icon="fwd" disabled></button>
+      <nav class="tb-menus" aria-label="Menu">
+        <button data-menu="file">File</button><button data-menu="edit">Edit</button><button data-menu="view">View</button><button data-menu="help">Help</button>
+      </nav>
+    </div>
+    <div class="tb-center" data-tauri-drag-region>
+      <div class="seg tb-seg" role="group" aria-label="Mode">
+        <button data-mode="chat" class="on" title="Orbem Chat: ask, learn and explore">Chat</button>
+        <button data-mode="build" title="Orbem Code: build, debug and ship (agent, projects, terminal)">Code</button>
+      </div>
+    </div>
+    <div class="tb-right">
+      <button id="status-pill" class="status" data-state="stopped" aria-expanded="false" title="Model status">
+        <span class="dot"></span><span id="status-text">Starting…</span>
+      </button>
+      <button id="toggle-term" class="tb-btn" title="Terminal (Ctrl+`)" aria-label="Terminal" data-icon="terminal"></button>
+      <button id="toggle-browser" class="tb-btn" title="Browser (Ctrl+Shift+B)" aria-label="Browser" data-icon="globe"></button>
+      <div class="win-ctl">
+        <button id="win-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+        <button id="win-max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 12 12"><path d="M3.3 2L8.7 2C9.58 2 10 2.42 10 3.3L10 8.7C10 9.58 9.58 10 8.7 10L3.3 10C2.42 10 2 9.58 2 8.7L2 3.3C2 2.42 2.42 2 3.3 2Z"/></svg></button>
+        <button id="win-close" class="close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12"><path d="m2.5 2.5 7 7M9.5 2.5l-7 7"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <div id="shell">
+  <!-- ============ icon rail ============ -->
+  <nav id="rail" aria-label="Sections">
+    <button class="rail-btn" data-rail="home" title="Home: new chat (Ctrl+N)" data-icon="home"></button>
+    <button class="rail-btn" data-rail="projects" title="Projects" data-icon="folder"></button>
+    <button class="rail-btn" data-rail="review" title="Code Review" data-icon="checkSquare"></button>
+    <button class="rail-btn" data-rail="customize" title="Plugins & skills" data-icon="at"></button>
+    <button class="rail-btn" data-rail="more" title="More" data-icon="dots"></button>
+    <div class="rail-sep"></div>
+    <button class="rail-btn" data-rail="assistants" title="Assistants" data-icon="apps"></button>
+    <button class="rail-btn" data-rail="companions" title="Companions: characters to talk to" data-icon="user"></button>
+    <div class="rail-fill"></div>
+    <button id="usage-btn" class="rail-btn ring-btn" title="Usage" aria-label="Usage"><span id="usage-ring" class="usage-ring"></span></button>
+    <button id="profile-btn" class="rail-avatar" title="Profile & settings (Ctrl+,)"><span id="avatar" class="avatar">?</span></button>
+  </nav>
+  <div id="usage-pop" class="usage-pop" hidden></div>
+
+  <!-- ============ chat list ============ -->
+  <aside id="sidebar">
+    <div class="side-head">
+      <button id="brand-btn" class="brand-btn" title="Model"><span id="profile-name" hidden>You</span><span>Orbem</span><i data-icon="chev"></i></button>
+      <span class="fill"></span>
+      <button id="side-filter" class="icon-btn" title="Filter chats" data-icon="filter"></button>
+      <button id="nav-search" class="icon-btn" title="Search (Ctrl+K)" data-icon="search"></button>
+    </div>
+    <button id="nav-new" class="nav-item new-chat" title="New chat (Ctrl+N)"><i data-icon="pencil"></i><span>New chat</span></button>
+    <div class="side-lists">
+      <div id="pinned-sec" hidden>
+        <div class="sec-title">Pinned</div>
+        <div id="pinned-list"></div>
+      </div>
+      <div class="sec-title" id="recents-title">Recents</div>
+      <div id="recent-list"></div>
+    </div>
+  </aside>
+
+  <!-- ============ main ============ -->
+  <main id="main">
+    <header id="topbar">
+      <div class="top-left">
+        <button id="crumb" class="crumb" hidden></button>
+        <button id="conv-title" class="title-btn" title="Rename"></button>
+      </div>
+      <div class="top-right">
+        <button id="conv-menu" class="icon-btn" title="Chat options" aria-label="Chat options" data-icon="dots" hidden></button>
+      </div>
+    </header>
+    <section id="status-panel" class="popover" hidden></section>
+
+    <div id="work">
+    <div id="center">
+    <!-- chat view (home + conversation) -->
+    <section id="view-chat" class="view home">
+      <div id="messages" aria-live="polite"></div>
+      <div id="home">
+        <div id="home-assistant" class="home-assistant" hidden></div>
+        <h1 id="home-greeting"><span class="spark"><svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M135.98 51.87L99.94 186.36C95.91 201.4 89.2 203.2 78.19 192.19L41.58 155.58C22.96 136.96 22.96 119.04 41.58 100.42L102.19 39.81C104.67 37.33 107.88 36 111.38 36L123.8 36C135.03 36 138.88 41.03 135.98 51.87ZM177.81 63.81L214.42 100.42C233.04 119.04 233.04 136.96 214.42 155.58L153.81 216.19C151.33 218.67 148.12 220 144.62 220L132.2 220C120.97 220 117.12 214.97 120.02 204.13L156.06 69.64C160.09 54.6 166.8 52.8 177.81 63.81Z"/></svg></span><span id="greeting">Hello</span></h1>
+      </div>
+      <footer id="composer">
+        <div id="model-loading" class="model-loading" hidden aria-live="polite">
+          <div class="ml-head"><span id="ml-text">Loading the model…</span><small id="ml-sub"></small></div>
+          <div id="ml-skeleton" class="ml-skeleton"></div>
+        </div>
+        <div id="slash-menu" class="slash-menu" hidden></div>
+        <div id="drop-zone" class="composer-box">
+          <div id="att-list" class="att-list" hidden></div>
+          <textarea id="input" rows="1" placeholder="How can I help you code today?"></textarea>
+          <div class="composer-row">
+            <button id="plus-btn" class="icon-btn round" title="Attach files or insert a code block" aria-label="Add" data-icon="plus"></button>
+            <span class="fill"></span>
+            <button id="ctx-meter" class="ctx-meter" title="Context window"></button>
+            <button id="pc-btn" class="model-btn pc-btn" aria-pressed="false"></button>
+            <button id="perm-btn" class="model-btn perm-btn" title="Permission mode"></button>
+            <button id="effort-btn" class="model-btn effort-btn" title="Effort"></button>
+            <button id="model-btn" class="model-btn" title="Model"></button>
+            <button id="enter-btn" class="icon-btn mini" data-icon="enter" aria-label="Enter key"></button>
+            <button id="mic-btn" class="icon-btn mini" data-icon="mic" title="Dictate (Windows voice typing, Win+H)" aria-label="Dictate"></button>
+            <button id="voice-btn" class="icon-btn mini" data-icon="wave" title="Live voice: talk with Orbem out loud (local speech recognition and voice)" aria-label="Live voice"></button>
+            <button id="send" class="send-btn" title="Send (Enter)" aria-label="Send">
+              <i class="i-send" data-icon="arrowUp"></i><i class="i-stop" data-icon="stop"></i>
+            </button>
+          </div>
+        </div>
+        <div id="under" class="under">
+          <button id="project-btn" class="pill-btn"></button>
+          <span class="fill"></span>
+          <span id="think-hint" class="hint"></span>
+        </div>
+        <div id="starters" class="starters"></div>
+        <div id="recent-cards" class="recent-cards"></div>
+        <div id="composer-note" class="note"></div>
+        <input type="file" id="file-input" multiple hidden>
+      </footer>
+    </section>
+
+    <!-- projects -->
+    <section id="view-projects" class="view page" hidden>
+      <div class="page-inner">
+        <div class="page-head">
+          <h2>Projects</h2>
+          <button id="new-project" class="primary">＋ New project</button>
+        </div>
+        <p class="muted">Group related chats and give the model shared instructions for all of them.</p>
+        <div id="project-grid" class="card-grid"></div>
+      </div>
+    </section>
+
+    <section id="view-project" class="view page" hidden>
+      <div class="page-inner" id="project-page"></div>
+    </section>
+
+    <!-- customize: plugins & skills -->
+    <section id="view-customize" class="view customize" hidden>
+      <nav class="cust-nav">
+        <div class="cust-title">Customize</div>
+        <button data-ctab="plugins" class="active"><i data-icon="plug"></i>Plugins</button>
+        <button data-ctab="skills"><i data-icon="brain"></i>Skills</button>
+        <div class="grp">Installed</div>
+        <div id="cust-installed"></div>
+      </nav>
+      <div class="cust-body" id="cust-body"></div>
+    </section>
+
+    <!-- assistants -->
+    <section id="view-companions" class="view page" hidden>
+      <div class="page-inner" id="companions-page"></div>
+    </section>
+
+    <section id="view-assistants" class="view page" hidden>
+      <div class="page-inner" id="assistants-page"></div>
+    </section>
+
+    <!-- code review -->
+    <section id="view-review" class="view page" hidden>
+      <div class="page-inner" id="review-page"></div>
+    </section>
+
+    <!-- settings (full page) -->
+    <section id="view-settings" class="view settings" hidden>
+      <nav id="settings-nav" class="settings-nav"></nav>
+      <div id="settings-body" class="settings-body"></div>
+    </section>
+
+    <!-- terminal dock -->
+    <section id="terminal" class="terminal" hidden>
+      <div class="term-head">
+        <div id="term-tabs" class="term-tabs"></div>
+        <button id="term-new" class="icon-btn mini" data-icon="plus" title="New terminal tab (its own session)"></button>
+        <span class="fill"></span>
+        <button id="term-to-chat" class="ghost sm" title="Attach the last output to your next message">Add output to chat</button>
+        <button id="term-clear" class="ghost sm">Clear</button>
+        <button id="term-stop" class="ghost sm" disabled>Stop</button>
+        <button id="term-close" class="icon-btn" title="Close" data-icon="x"></button>
+      </div>
+      <pre id="term-out" class="term-out"></pre>
+      <div class="term-input"><span id="term-cwd" class="term-cwd"></span><span class="term-gt">&gt;</span>
+        <input id="term-cmd" spellcheck="false" autocomplete="off" placeholder="Type a command and press Enter"></div>
+    </section>
+    </div>
+
+    <!-- canvas: documents and code the model writes, next to the chat -->
+    <aside id="canvas-panel" class="browser-panel canvas-panel" hidden>
+      <div class="browser-bar canvas-bar">
+        <span class="cv-icon" data-icon="pencil"></span>
+        <b id="cv-title" class="cv-title"></b>
+        <span id="cv-ver" class="cv-ver"></span>
+        <button id="cv-prev" class="icon-btn" title="Older version" data-icon="back"></button>
+        <button id="cv-next" class="icon-btn" title="Newer version" data-icon="fwd"></button>
+        <span class="cv-gap"></span>
+        <button id="cv-edit" class="ghost sm">Edit</button>
+        <button id="cv-copy" class="icon-btn" title="Copy" data-icon="copy"></button>
+        <button id="cv-save" class="icon-btn" title="Download" data-icon="export"></button>
+        <button id="cv-close" class="icon-btn" title="Close canvas" data-icon="x"></button>
+      </div>
+      <div id="cv-body" class="cv-body body"></div>
+      <textarea id="cv-text" class="cv-text" spellcheck="true" hidden></textarea>
+    </aside>
+
+    <!-- in-app browser -->
+    <aside id="browser-panel" class="browser-panel" hidden>
+      <div class="br-tabs"><div id="br-tabs" class="br-tab-list"></div>
+        <button id="br-new" class="icon-btn mini" data-icon="plus" title="New tab (Ctrl+T)"></button></div>
+      <div class="browser-bar">
+        <button id="br-back" class="icon-btn" title="Back" data-icon="back"></button>
+        <button id="br-fwd" class="icon-btn" title="Forward" data-icon="fwd"></button>
+        <button id="br-reload" class="icon-btn" title="Reload" data-icon="regen"></button>
+        <input id="br-url" class="br-url" spellcheck="false" placeholder="Search or type an address">
+        <button id="br-site" class="ghost sm site-chip" hidden></button>
+        <button id="br-add" class="ghost sm" title="Attach this page's text to your next message">Add to chat</button>
+        <button id="br-close" class="icon-btn" title="Close browser" data-icon="x"></button>
+      </div>
+      <div id="browser-host" class="browser-host"><div class="browser-empty">Type an address or a search above.<br><small>Pages open in a separate, sandboxed web view with no access to the app or your files.</small></div></div>
+      <div id="browser-resize" class="browser-resize" title="Drag to resize"></div>
+    </aside>
+    </div>
+  </main>
+  </div>
+</div>
+
+<!-- popup menu, toasts, dialogs -->
+<div id="menu" class="menu" hidden></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<dialog id="search-dlg" class="search-dlg">
+  <div class="search-head"><i data-icon="search"></i><input id="search-input" placeholder="Search chats…" autocomplete="off"></div>
+  <div id="search-results" class="search-results"></div>
+</dialog>
+
+<dialog id="form-dlg" class="form-dlg">
+  <form id="form-dlg-form" method="dialog">
+    <h3 id="form-dlg-title"></h3>
+    <div id="form-dlg-fields"></div>
+    <p id="form-dlg-error" class="error" hidden></p>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" data-act="cancel">Cancel</button>
+      <button type="submit" class="primary" id="form-dlg-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+<script src="live.js"></script>
+</body>
+</html>

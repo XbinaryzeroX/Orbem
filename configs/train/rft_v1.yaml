@@ -1,0 +1,18 @@
+# Self-training round 1 ("rejection-sampling fine-tuning"): QLoRA on Granite's OWN answers that passed
+# the problem's tests (scripts/self_train.py builds the data). Differences from pilot-short, which made
+# the model worse (docs/reports/pilot-short.md):
+#   - data: verified answers written by Granite itself, not a weaker model's
+#   - learning rate 2e-5 instead of 1e-4, so it adds skill without overwriting IBM's post-training
+#   - evaluation loss checked every 50 steps; early stopping after 3 checks without improvement
+extends: qlora_base.yaml
+name: rft_v1
+data:
+  path: data/processed/rft-v1          # set by scripts/self_train.py
+  max_eval_samples: 128
+train_args:
+  learning_rate: 2.0e-5
+  num_train_epochs: 1
+  warmup_steps: 10
+  eval_steps: 50
+  save_steps: 50
+  logging_steps: 5

@@ -1,0 +1,23 @@
+# Pilot SFT mix: small, fully-approved, high-quality. Used for the smoke test and first pilot run.
+name: pilot-v1
+output_dir: data/processed/pilot-v1
+sources:
+  - name: self_oss_instruct_sc2        # Python instruction->solution, execution-filtered, StarCoder2-generated
+    max_records: 20000
+  - name: commitpackft                 # real multi-language code edits (debugging / refactoring)
+    max_records: 6600                 # = 11 languages x 600
+    options:
+      languages: [python, javascript, typescript, c++, rust, java, sql, shell, powershell, html, css]
+      max_file_chars: 5000
+      max_per_language: 600
+filters:
+  contamination: true
+  contamination_ngram: 13
+  near_dup_threshold: 0.85
+  redact_pii: true
+  quality:
+    min_response_chars: 40
+    max_total_chars: 16000
+split:
+  val_frac: 0.02
+  test_frac: 0.02

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Only the app's own UI (the 'main' webview) gets core APIs plus the window controls its custom title bar needs (drag, minimize, maximize, close); app commands are defined in src/main.rs. The in-app browser webview ('browser') loads remote pages and gets no permissions.",
+  "webviews": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-close"
+  ]
+}

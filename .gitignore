@@ -1,0 +1,42 @@
+.venv/
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Large artifacts: datasets, checkpoints, run logs. Provenance is tracked in data/registry and docs/.
+data/raw/
+data/processed/
+experiments/runs/
+experiments/baselines/*.jsonl
+*.safetensors
+*.bin
+.env
+
+# desktop app build output
+app/src-tauri/target/
+app/src-tauri/gen/
+
+# ---- never upload: downloaded programs, generated data, local logs ----
+tools/llama.cpp/bin/
+tools/llama.cpp/dl/
+data/selftrain/
+experiments/*.log
+experiments/evals/*/
+app/src-tauri/icons/*.bak
+*.bak
+.claude/
+
+# ---- never upload: personal app data (safety net) ----
+# Orbem keeps your chats, settings, account/profile and projects OUTSIDE this folder:
+#   %APPDATA%\com.aicoder.chat\          chats.db, settings.json, plugins, inference.log
+#   %LOCALAPPDATA%\com.aicoder.chat\     the app window's browser data
+#   Documents\Orbem Projects\            the agent's project folders
+# These patterns stop copies of them from ever being committed by accident.
+*.db
+*.db-wal
+*.db-shm
+*.db.*
+settings.json
+settings.json.*
+inference.log
+Orbem Projects/

@@ -1,0 +1,46 @@
+# Shared QLoRA settings for Granite-4.2-8B on one RTX 3060 12 GB. Children override.
+extends: ../model/granite-4.2-8b.yaml
+seed: 42
+tf32: true
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: all-linear   # q,k,v,o + MLP projections: best quality per QLoRA paper
+  use_rslora: false
+data:
+  path: data/processed/pilot-v1
+  chat_template_kwargs:
+    enable_thinking: false      # matches eval config; required for correct completion-only masking
+train_args:                     # passed 1:1 to trl.SFTConfig (-> transformers.TrainingArguments)
+  max_length: 2048
+  packing: false
+  completion_only_loss: true    # loss on the assistant answer only
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 16
+  gradient_checkpointing: true
+  optim: paged_adamw_8bit
+  learning_rate: 1.0e-4
+  lr_scheduler_type: cosine
+  warmup_steps: 0.03            # fraction of total steps when < 1
+  weight_decay: 0.0
+  max_grad_norm: 0.3
+  bf16: true
+  logging_steps: 5
+  eval_strategy: steps
+  eval_steps: 100
+  save_strategy: steps
+  save_steps: 100
+  save_total_limit: 3
+  load_best_model_at_end: true
+  metric_for_best_model: eval_loss
+  greater_is_better: false
+  include_num_input_tokens_seen: true
+  dataloader_num_workers: 0     # Windows: worker processes re-import torch (slow, fragile)
+early_stopping:
+  patience: 3
+  threshold: 0.0
+thermal:
+  max_temp_c: 83
+  resume_temp_c: 75

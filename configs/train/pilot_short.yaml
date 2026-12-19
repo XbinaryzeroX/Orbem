@@ -1,0 +1,13 @@
+# Pilot-short: 8,000-example subset, 1 epoch = 500 optimizer steps. Measured cost ~4.3 h on the RTX 3060
+# (30 s/step, docs/reports/smoke-test.md). Run this before the full pilot. NEEDS OWNER APPROVAL.
+extends: qlora_base.yaml
+name: pilot_short
+data:
+  path: data/processed/pilot-v1
+  max_train_samples: 8000
+  max_eval_samples: 256
+train_args:
+  num_train_epochs: 1
+  eval_steps: 100
+  save_steps: 100
+  logging_steps: 5

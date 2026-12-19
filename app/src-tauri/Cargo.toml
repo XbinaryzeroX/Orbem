@@ -1,0 +1,27 @@
+[package]
+name = "orbem"
+version = "0.1.0"
+description = "Orbem: local desktop chat and coding agent (Granite, Qwen, Gemma and more)"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "orbem"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+pdf-extract = "0.12.1"
+png = "0.18"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.156"
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "html", "regex-fancy"] }
+tauri = { version = "2", features = ["unstable"] }
+tauri-plugin-dialog = "2"
+ureq = "3.6.0"
+uuid = { version = "1.29.3", features = ["v4"] }

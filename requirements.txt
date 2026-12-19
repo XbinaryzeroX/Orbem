@@ -1,0 +1,18 @@
+# Pinned, verified on Windows 11 + RTX 3060 (sm_86) + Python 3.12.10 on 2026-12-06.
+# Install PyTorch FIRST from the CUDA index (see README), then: pip install -r requirements.txt
+#   torch==2.10.0  (https://download.pytorch.org/whl/cu130)  -- bundles the CUDA 13.0 runtime; no system CUDA toolkit needed
+transformers==5.26.0
+peft==0.22.0
+trl==1.19.0
+bitsandbytes==0.50.2
+accelerate==1.16.0
+datasets==5.2.0
+huggingface_hub==2.6.0
+safetensors==0.8.0
+psutil==7.2.2
+nvidia-ml-py==13.615.71
+datasketch==2.0.0
+pyyaml==6.0.4
+fastapi==0.165.2
+uvicorn==0.55.0
+pytest==9.2.0

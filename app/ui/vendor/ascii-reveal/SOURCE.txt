@@ -1,0 +1,3 @@
+ascii-reveal 0.3.0 core (MIT, Quan Hoang): https://github.com/quanhoangindex/ascii-reveal
+Commit ef5e1856c1a8578c67fa9704d9467e6c63d1a841 (2026-11-28). dist/core.js copied unchanged. Reviewed 2026-12-09:
+no imports, no network, storage or eval; it only draws skeletons and reveals in the page.

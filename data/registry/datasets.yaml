@@ -1,0 +1,124 @@
+# Dataset provenance & license registry.
+#
+# status:
+#   approved  - license verified on the dataset card AND generator (if synthetic) permits
+#               training competing models. The pipeline only reads approved sources.
+#   review    - license OK but some provenance question is open (see `open_questions`).
+#   excluded  - must not be used (reason recorded).
+#   eval_only - benchmark data. NEVER used for training; used to build the contamination index.
+#
+# "verified" fields were checked against the Hugging Face dataset card / API on 2026-12-06.
+# Re-verify before any commercial release: licenses and cards can change.
+
+sources:
+  self_oss_instruct_sc2:
+    hf_id: bigcode/self-oss-instruct-sc2-exec-filter-50k
+    license: ODC-By-1.0            # verified (card metadata)
+    commercial_use: true           # ODC-By requires attribution
+    attribution_required: true
+    generator: StarCoder2-15B (self-generated; card names StarCoder2-15b)   # verified (card text)
+    proprietary_model_outputs: false
+    rows: 50661                    # verified (card)
+    languages: [python]
+    notes: Responses were execution-filtered by the authors (tests run during creation).
+    status: approved
+
+  commitpackft:
+    hf_id: bigcode/commitpackft
+    license: MIT                   # verified (card metadata); contents are commits from permissively-licensed repos
+    commercial_use: true
+    attribution_required: true
+    generator: none (human-written commits from GitHub)
+    proprietary_model_outputs: false
+    languages: [python, javascript, typescript, c, c++, rust, java, html, css, sql, shell, powershell]
+    notes: Real code edits with commit messages. Good for debugging/editing skills.
+    open_questions:
+      - Individual source files keep their original permissive licenses; keep per-file repo metadata for attribution.
+    status: approved
+
+  opencodeinstruct:
+    hf_id: nvidia/OpenCodeInstruct
+    license: CC-BY-4.0             # verified (card metadata)
+    commercial_use: true
+    attribution_required: true
+    proprietary_model_outputs: false   # questions/tests/solutions by Qwen2.5-Coder-32B-Instruct (Apache-2.0), per the paper arXiv 2504.04030
+    rows: 5000000                  # verified (card)
+    notes: >
+      Has unit_tests + tests_execution_status + average_test_score per row. Card: "The data may be freely used to
+      train models" (CC-BY-4.0, attribution required). Approved 2026-12-08 for self-training: we use ONLY the
+      questions and unit tests (rows whose reference passed all tests); answers are Granite's own, test-verified.
+    status: approved
+
+  opc_sft_stage2:
+    hf_id: OpenCoder-LLM/opc-sft-stage2
+    license: MIT                   # verified (card metadata)
+    commercial_use: true
+    proprietary_model_outputs: unknown
+    open_questions:
+      - Confirm generator models for each subset in the OpenCoder paper before approving.
+    status: review
+
+  opencodereasoning:
+    hf_id: nvidia/OpenCodeReasoning
+    license: CC-BY-4.0             # verified (card metadata)
+    commercial_use: true
+    rows: 567850                   # verified (card, split_0)
+    notes: Long reasoning traces for competitive programming. Candidate for Stage 2b (reasoning SFT).
+    open_questions:
+      - Confirm generator and its license permits distillation.
+    status: review
+
+  swe_gym:
+    hf_id: SWE-Gym/SWE-Gym
+    license: MIT                   # verified (card metadata)
+    notes: Repository-level tasks with executable environments. Stage 4/5 (needs Linux + Docker).
+    status: review
+
+  swe_rebench:
+    hf_id: nebius/SWE-rebench
+    license: CC-BY-4.0             # verified (card metadata)
+    notes: Stage 4/5 repository-level RL tasks. Needs Linux + Docker.
+    status: review
+
+  xlam_function_calling:
+    hf_id: Salesforce/xlam-function-calling-60k
+    license: CC-BY-4.0             # verified (card metadata)
+    notes: Tool-calling data. Gated - requires accepting terms on HF with an account (needs owner's decision).
+    status: review
+
+  magicoder_oss_instruct:
+    hf_id: ise-uiuc/Magicoder-OSS-Instruct-75K
+    license: MIT
+    proprietary_model_outputs: true   # card names gpt-3.5-turbo-1106 (verified)
+    reason: Generated with an OpenAI model; OpenAI terms restrict using outputs to develop competing models.
+    status: excluded
+
+  the_stack_v2:
+    hf_id: bigcode/the-stack-v2
+    notes: Raw source code for continued pre-training; requires Software Heritage access agreement and
+      per-file license filtering. Out of scope for a single 3060 (pre-training scale). Revisit with cluster.
+    status: review
+
+benchmarks:   # eval_only - also feed the contamination index
+  humaneval_plus:
+    hf_id: evalplus/humanevalplus
+    license: Apache-2.0            # verified
+    split: test
+    contamination_fields: [prompt, canonical_solution]   # `test` is shared harness boilerplate + input lists
+    status: eval_only
+  mbpp_plus:
+    hf_id: evalplus/mbppplus
+    license: Apache-2.0            # verified
+    split: test
+    contamination_fields: [prompt, code, test_list]
+    status: eval_only
+  livecodebench:
+    hf_id: livecodebench/code_generation_lite
+    license: CC (see card)
+    notes: Use only problems released after the base model's data cutoff for an uncontaminated signal.
+    status: eval_only
+  bigcodebench:
+    hf_id: bigcode/bigcodebench
+    license: Apache-2.0            # verified
+    notes: Many tasks need third-party libraries -> run in a dedicated eval venv/container.
+    status: eval_only

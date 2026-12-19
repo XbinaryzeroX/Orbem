@@ -1,0 +1,13 @@
+# EXAMPLE ONLY - for the future Ubuntu cluster (ADR-0006, phase B). Not used on the Windows dev PC.
+# On each node:  accelerate launch --config_file configs/accelerate/multi_node_ddp.yaml \
+#                  --machine_rank <0..N-1> scripts/train.py configs/train/<exp>.yaml
+compute_environment: LOCAL_MACHINE
+distributed_type: MULTI_GPU      # DDP over NCCL; each GPU holds the full 4-bit base, all-reduces LoRA grads only
+num_machines: 4
+num_processes: 4                 # total GPUs across all machines
+machine_rank: 0
+main_process_ip: 192.168.1.10    # rank-0 node (placeholder)
+main_process_port: 29500
+mixed_precision: bf16
+rdzv_backend: static
+same_network: true

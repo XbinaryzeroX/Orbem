@@ -1,0 +1,12 @@
+# Base model: IBM Granite-4.2-8B (Apache-2.0). Third-party weights - NOT our IP.
+# Selection rationale: docs/adr/0002-base-model.md
+model:
+  id: ibm-granite/granite-4.2-8b
+  revision: null          # pinned to the exact commit in run manifests (environment/config freeze)
+  dtype: bfloat16          # RTX 3060 (Ampere, sm_86) supports bf16 natively
+  attn_implementation: sdpa   # PyTorch SDPA -> FlashAttention-2 kernels on Ampere, no extra package (ADR-0003)
+  quantization:
+    load_in_4bit: true     # QLoRA: NF4 weights (~5 GB) so an 8B model trains on 12 GB
+    quant_type: nf4
+    double_quant: true
+    compute_dtype: bfloat16

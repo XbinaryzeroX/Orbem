@@ -1,0 +1,190 @@
+# aicoder Chat: local desktop chat for your model
+
+A Windows desktop chat app (Rust + Tauri 2) that runs **your existing model**: IBM Granite-4.2-8B with your trained
+LoRA adapter `experiments/runs/pilot-short-001/adapter`. It uses the same files and the same loading code as
+training, evaluation and `scripts/chat.py`. It never downloads, trains or substitutes a model, and never writes
+to the model files.
+
+## Launch
+
+Release build (no console window):
+
+```powershell
+& "C:\Users\infob\Documents\Claude\AI-Nerual-Network\app\src-tauri\target\release\orbem.exe"
+```
+
+Build it (from the project folder; Rust is installed per-user in `%USERPROFILE%\.cargo`):
+
+```powershell
+cd app\src-tauri; cargo build --release
+```
+
+Development build + console logs: `cargo run` in `app\src-tauri`. Tests: `cargo test` (Rust) and
+`.\.venv\Scripts\python.exe -m pytest` (Python, includes `tests/test_serve.py`).
+
+## How it runs your model
+
+```
+┌────────────────── orbem.exe (Rust) ───────────────┐        ┌──── python -m aicoder.serve ────┐
+│ UI (WebView2: app/ui)                               │ stdin  │ the project's .venv             │
+│ commands: chats, send, stop, regenerate, settings   │ JSON → │ aicoder.modeling.load_model     │
+│ engine.rs: process, streaming, cancel, status       │ ← JSON │ Granite-4.2-8B, 4-bit NF4, CUDA │
+│ db.rs: SQLite chats.db · settings.rs: settings.json │ stdout │ + PEFT adapter, chat template   │
+│ markdown.rs: pulldown-cmark + syntect               │        └─────────────────────────────────┘
+└─────────────────────────────────────────────────────┘
+```
+
+**Disclosed dependency:** inference runs in the project's existing Python runtime (PyTorch 2.10 + CUDA 13,
+Transformers 5.26, bitsandbytes 0.50, PEFT 0.22), started and owned by the Rust app as a local child process.
+Nothing listens on the network; the two processes talk over stdin/stdout only.
+
+Why not native Rust inference (llama.cpp / Candle)? Your model is stored as bf16 safetensors (17.6 GB), which
+doesn't fit in 12 GB of VRAM. Today it runs by quantizing to 4-bit NF4 **in memory at load time**. Native Rust
+engines would need a **format conversion** (GGUF for llama.cpp) plus a **lossy re-quantization** to fit
+(e.g. Q8_0 ≈ 9 GB, Q4_K_M ≈ 5 GB), and a CUDA build would also need the CUDA toolkit installed. That would be a
+different set of weights from the ones you evaluated, so it wasn't done. It can be done later with your approval;
+the original files would stay untouched.
+
+What's preserved exactly:
+- **Tokenizer and chat template:** the model's own `tokenizer.json` and `chat_template.jinja`, applied by
+  `tokenizer.apply_chat_template` with `enable_thinking=False`, the same mode used for training and evaluation.
+- **Special tokens and stop conditions:** `eos_token_id` comes from the model's `generation_config` (`<|im_end|>`).
+  Special tokens are stripped from the displayed text.
+- **Sampling:** temperature 0 means greedy decoding (deterministic, like the benchmarks). Above 0, it samples with
+  top-p 0.95 (the model's default).
+- **Offline:** `HF_HUB_OFFLINE=1`, so only files already on disk are used.
+
+GPU: everything is placed on `cuda:0` (≈5.6 GB with the adapter). The status panel shows the device PyTorch
+actually reports. If the model ever didn't fit, Transformers would report a CPU/disk placement, and the status
+would say "mixed: …" instead of `cuda:0`. bitsandbytes 4-bit itself requires a CUDA GPU; without one, loading
+fails with a clear message.
+
+## Features
+
+- **Look: "Mono glass".** The UI is black and white only. The window is transparent, and Windows 11's **Acrylic**
+  material shows your desktop through it, blurred.
+  - Every panel is frosted glass that **reflects light**: one light source follows the pointer and glides
+    smoothly. Each glass surface shows a soft sheen there, and its 1px edge glints where the light hits it. When
+    the pointer leaves, the light rests overhead.
+  - Code highlighting is greyscale. Wallpaper colours can still show through the glass; raise the tint or pick
+    **Solid** for pure black or white.
+  - Settings → Appearance switches between **Glass** (Acrylic), **Mica** (wallpaper tint) and **Solid**, and sets
+    the glass tint from 15% to 90%.
+- **Title strip** (custom, the window is frameless):
+  - Chat-list toggle and **back/forward** through chats and pages (also Alt+←/→ and the mouse's side buttons).
+  - Working **File / Edit / View / Help** menus. Moving across them while one is open switches menus.
+  - A **Chat | Build** switch: Build opens the terminal and the browser around the conversation.
+  - Model status, terminal and browser buttons, and minimize, maximize/restore and close. Drag the strip to move
+    the window; double-click it to maximize.
+- **Icon rail** (left): Home, Projects, Code Review, Plugins, More, Assistants. At the bottom, a ring showing how
+  full this chat's context window is (click it for usage) and your avatar (profile and settings).
+- **Chat list:** an "aicoder ▾" header (model and effort menu), a filter (all, in a project, with an assistant,
+  plain chats), search and New chat, then Pinned and Recents.
+- **Customize** (rail): a **Plugins** tab with all 316 Claude Code marketplace plugins by category.
+  - The ones already on this PC install with **+**. The others say "Get in Claude Code".
+  - It has search, Public and Personal views, an Installed list and a details view.
+  - A **Skills** tab lets you create your own skills. They're saved as `SKILL.md` and can be used as
+    `/personal:<name>`.
+- **Assistants:** your own assistants (like GPTs), each with an emoji, instructions and conversation starters. Each
+  opens its own chat home.
+- **Code Review:** pick a git repository and review its uncommitted changes or last commit. The diff, up to 120k
+  characters, is attached to a new review chat. Git is only read, never changed.
+- **Sidebar pins:** pin Customize, Assistants, Code Review, Archived or Usage. Unpinned items go under **More**.
+- **Usage popover** (gauge icon next to your profile): tokens and replies today and over the last 7 days, GPU
+  time and average speed. There are no limits; everything runs on your GPU.
+- **Toasts** for confirmations and errors. Empty pages have friendly explanations and an action button.
+
+- **Sidebar:** New chat (Ctrl+N), Search (Ctrl+K, across every message), Projects, Archived, Pinned, Recents and
+  your profile. It collapses with Ctrl+B. Each chat's **⋯** menu (or right-click) has Pin, Rename, Move to
+  project, Export as Markdown (saved to Downloads), Archive and Delete.
+- **Home:** a "Good afternoon, *name*" greeting, a project picker, the model menu and recent-chat cards.
+- **Model menu:** Base or My adapter (reloads the model), **Effort** and **Context window**.
+  - **Effort:** Low (no thinking, up to 512 tokens, brief), Medium (the model as trained and tested), High
+    (Granite's thinking mode, up to 2k tokens) and Max (thinking, up to 4k tokens, double-checks). The reasoning
+    streams into a collapsible "Thought process" section.
+  - **Context window:** a meter in the message box shows tokens used after the last reply against the window
+    size. Sizes are 4K, 8K, 16K or 24K; 24K may run out of memory on 12 GB.
+- **Plugins (Claude Code format, read from .md files):** Settings → Plugins lists the plugins found in
+  `~/.claude/plugins` (Claude Code's official marketplace: 57), the app's plugins folder and any folder you add.
+  - Turned on, a plugin's **commands** (`commands/*.md`) work as `/plugin:command args`, expanding
+    `$ARGUMENTS` and `$1…$9`.
+  - Its **skills** (`skills/*/SKILL.md`) and **agents** (`agents/*.md`) attach their instructions to a message.
+    Pick them from the `/` menu or **+**.
+  - MCP servers (connectors) and hooks need tool calling, which this local setup doesn't have. They're labelled
+    "not supported".
+- **Projects:** a name, instructions and an optional **folder** whose `CLAUDE.md` and `AGENTS.md` are read at
+  every message and added to the system prompt.
+- **Messages:** Copy, Edit and resend (↑ in an empty box edits your last message), 👍/👎 (saved for future
+  preference training), Read aloud (Windows voices), Regenerate and stats. Files (code, text, .md) can be
+  attached or dragged in.
+- **Terminal** (Ctrl+`): a PowerShell panel. The working folder persists (`cd` works), output streams, and you
+  can **Stop**, Clear and **Add output to chat**.
+  - Shell code blocks in replies get **▶ Run in terminal**. One-liners are put in the prompt for you to press
+    Enter; scripts ask for confirmation first. The model never runs anything by itself.
+- **Browser** (Ctrl+Shift+B): a real web view inside the window, with back, forward, reload, address and search
+  (DuckDuckGo), and **Add to chat**, which attaches the page's text, fetched without your cookies.
+  - It has no app permissions: a page calling the app's commands gets "not allowed by ACL" (tested with
+    `terminal_run`).
+- **Settings page:** Profile, Personalization (custom instructions and response style, sent as a system prompt
+  only when set), Model, Plugins, Appearance (dark, light or system theme, font size, Enter to send), Keyboard
+  shortcuts, Data controls (export all as JSON, archive all, delete all), Archived chats, Usage stats and About.
+- **Markdown:** tables and lists render, and code blocks get syntax highlighting and a **Copy** button. The
+  model's raw HTML is escaped, images aren't loaded, and links aren't opened.
+- **Storage:** SQLite at `%APPDATA%\com.aicoder.chat\chats.db`. Settings are in `settings.json` in the same folder.
+- **Status indicator:** shows what's loaded, the inference device, GPU memory, load time and errors (with the
+  inference log tail). The full log is `%APPDATA%\com.aicoder.chat\inference.log`.
+- **Context handling:** if a conversation is longer than *context size − max output*, the oldest turns are left
+  out, and the reply notes how many.
+
+## Verified on this PC (2026-12-06, RTX 3060 12 GB)
+
+With the real model (Granite-4.2-8B + pilot-short-001, 4-bit, `cuda:0`):
+
+| Check | Result |
+|---|---|
+| Launch, load | ready in about 15 s from launch (model load 9–10 s), 5.57 GB VRAM, device `cuda:0 (NVIDIA GeForce RTX 3060)` |
+| Coding question, streamed | Rust Fibonacci answer streamed with a highlighted code block, 106 tokens at 10.3 tok/s |
+| Stop | button stopped a long answer at 73 tokens; Esc stopped a regenerated one at 51 tokens; partial replies saved |
+| Stop latency (sidecar test) | 48 ms from cancel to done, mid-way through a 484-token answer |
+| Regenerate | replaced the last reply |
+| Rename, new chat, delete | all persisted |
+| Restart | closed the app, rebuilt, relaunched: the renamed chat reopened with all messages, *stopped* tags and stats |
+| History after restart | follow-up "the function from earlier" used the restored conversation |
+| Copy | code-block Copy put the exact code on the clipboard |
+| Settings | invalid value rejected with a message; valid value saved to settings.json and survived the restart |
+| Load error | a nonexistent model folder showed a red status with the reason; restoring it reloaded the model |
+| Shutdown | closing the window ended the inference process and freed the GPU (back to about 1.1 GB, the desktop) |
+| Model files | safetensors/config/tokenizer timestamps unchanged (download and training times) |
+| Non-ASCII | Japanese output and `→` stream correctly (UTF-8 end to end) |
+
+Not verified: behaviour on another PC or GPU, and very long conversations near the 8k context limit.
+
+## Known limits
+
+- **Speed:** about 10–11 tok/s with the adapter, versus about 23 tok/s for the base model alone. The LoRA isn't
+  merged, because merging into 4-bit weights would be another lossy step. Turning the adapter off in Settings
+  roughly doubles the speed.
+- **Quality:** the adapter scored lower than the base model on the benchmarks (`docs/reports/pilot-short.md`).
+  The app runs whichever one you choose.
+- **One reply at a time:** a single model instance serves one generation at a time.
+- **Crash cleanup:** if the app crashes, the inference process sees its input pipe close, stops generating and
+  exits on its own.
+
+## Your data (chats, account, projects) and development
+
+Orbem keeps everything personal **outside this repository**, so it is never part of a GitHub upload:
+
+| What | Where |
+|---|---|
+| Chats, profile/account, settings, plugins, model log | `%APPDATA%\com.aicoder.chat\` (`chats.db`, `settings.json`, …) |
+| The app window's browser data | `%LOCALAPPDATA%\com.aicoder.chat\` |
+| Projects the agent builds | `Documents\Orbem Projects\` |
+
+Orbem reopens on the page and chat you had open (Settings → General → "When the app starts").
+The repository's `.gitignore` also blocks copies of these files (`*.db`, `settings.json`, logs) and the large
+downloads (`tools/llama.cpp/bin`, generated training data).
+
+**Working on Orbem never touches your real data:** a development build (`cargo run`) uses its own profile
+(`%APPDATA%\com.aicoder.chat-dev`, `Documents\Orbem Projects (dev)`), and any build started with
+`ORBEM_PROFILE=<name>` uses `com.aicoder.chat-<name>`. The window title then shows the profile, e.g. "Orbem (dev)".
+Automated tests (`cargo test`) only use temporary folders and in-memory databases.

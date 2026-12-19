@@ -1,0 +1,18 @@
+extends: ../model/granite-4.2-8b.yaml
+seed: 0
+max_vram_fraction: 0.88   # leave room for the desktop; prevents silent spill to system RAM
+benchmarks: [humaneval+, mbpp+]
+generation:
+  batch_size: 8           # 16 spilled past 12 GB into shared RAM (measured); OOM -> auto-split
+  max_new_tokens: 768
+  # Non-thinking mode for the code benchmarks: direct answers, comparable across checkpoints.
+  # Thinking-mode evaluation is a separate config (reasoning.yaml, roadmap) because it is ~5-10x slower.
+  chat_template_kwargs:
+    enable_thinking: false
+sandbox:
+  timeout_s: 20
+  mem_mb: 2048
+  workers: 4
+thermal:
+  max_temp_c: 83
+  resume_temp_c: 75

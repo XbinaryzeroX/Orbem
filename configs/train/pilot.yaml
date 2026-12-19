@@ -1,0 +1,12 @@
+# Pilot SFT: 1 epoch over pilot-v1 (~24.7k examples). MULTI-HOUR: needs owner approval before running.
+# Measured cost: 1,581 steps x 30 s = ~13.2 h + ~35 min evals = ~13.8 h (docs/reports/smoke-test.md). Run pilot_short.yaml first.
+extends: qlora_base.yaml
+name: pilot
+data:
+  path: data/processed/pilot-v1
+  max_eval_samples: 256          # bounds the cost of each periodic eval (~1 in 2 val examples)
+train_args:
+  num_train_epochs: 1
+  eval_steps: 100
+  save_steps: 100
+  logging_steps: 5

@@ -1,0 +1,14 @@
+# Smoke test: proves the full pipeline works and measures VRAM + throughput. ~5-10 minutes.
+extends: qlora_base.yaml
+name: smoke
+data:
+  path: data/processed/pilot-v1
+  max_train_samples: 640
+  max_eval_samples: 32
+train_args:
+  max_steps: 30
+  logging_steps: 2
+  eval_steps: 15                # also tests mid-run eval + checkpointing + best-model reload
+  save_steps: 15
+  warmup_steps: 3
+early_stopping: null

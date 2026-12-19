@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>PC control</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  body { display: grid; place-items: center; font: 600 13.5px "Segoe UI Variable Text", "Segoe UI", sans-serif; color: #fff; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-radius: 20px; corner-shape: squircle; background: #14161c; border: 1px solid #f59e0b; }
+  i { width: 9px; height: 9px; border-radius: 50%; corner-shape: round; background: #f59e0b; animation: p 1.4s ease-in-out infinite; }
+  kbd { font: inherit; padding: 1px 7px; border-radius: 6px; background: #2b2f3a; }
+  @keyframes p { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { i { animation: none; } }
+</style></head>
+<body><div class="bar"><i></i><span>Orbem is using your PC</span><kbd>Esc</kbd><span>stops it</span></div></body></html>
