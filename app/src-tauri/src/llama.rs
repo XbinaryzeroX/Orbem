@@ -321,7 +321,8 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
         let cancelled = flag.load(Ordering::SeqCst);
         let error = result.err().filter(|_| !cancelled);
         let reason = if cancelled { "cancelled" } else if run.length_hit { "length" }
-            else if error.is_some() { "error" } else if run.closing { "budget" } else { "eos" };
+            else if error.is_some() { "error" } else if run.calls.looped() { "loop" }
+            else if run.closing { "budget" } else { "eos" };
         if !companion && run.n_prompt > 4_000 {
             let (eng, conv) = (Arc::clone(&engine), conv_id.clone());
             std::thread::spawn(move || {

@@ -563,6 +563,10 @@ fn write(ctx: &Ctx, args: &Value) -> Result<String, String> {
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
+    if p.metadata().is_ok_and(|m| m.is_file() && m.len() == content.len() as u64)
+        && std::fs::read(&p).is_ok_and(|bytes| bytes == content.as_bytes()) {
+        return Ok(format!("Unchanged {}", p.display()));
+    }
     snapshot(ctx, &p)?;
     let existed = p.exists();
     std::fs::write(&p, content).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -583,6 +587,9 @@ fn edit(ctx: &Ctx, args: &Value) -> Result<String, String> {
     match text.matches(old.as_str()).count() {
         0 => Err(format!("old_text was not found in {}. Read the file again and copy the text exactly.", p.display())),
         1 => {
+            if old == new {
+                return Ok(format!("Unchanged {}", p.display()));
+            }
             let mut out = text.replacen(old.as_str(), &new, 1);
             if crlf {
                 out = out.replace('\n', "\r\n");
@@ -759,7 +766,7 @@ impl Run<'_> {
     }
 
     fn extend_if_needed(&mut self, pending: usize) {
-        if self.code && !self.closing && self.calls.stopped.is_none()
+        if self.code && !self.closing
             && self.work.extend(self.s, self.n_out, self.calls.count, pending) {
             self.progress("Continuing task", 0, 0, 0.0);
         }
@@ -844,16 +851,13 @@ impl Run<'_> {
         if est + 256 > self.ctx_tokens {
             return Err("the conversation and tool results no longer fit in the context window".into());
         }
-        if let Some(reason) = &self.calls.stopped {
-            return Err(reason.clone());
-        }
         let (tokens, limit) = self.work.limits(self.s);
         let left = crate::turn::remaining(tokens, self.n_out, self.ctx_tokens, est);
         let (work, finish) = crate::turn::pass_budget(self.s.gguf_reply_tokens, left, self.calls.count, limit);
         if left == 0 || self.length_hit {
             return Err("reply budget reached. Send a follow-up to continue".into());
         }
-        if !think_to_chat && finish {
+        if !think_to_chat && (finish || self.closing) {
             return Err("remaining tokens are reserved for the main reply".into());
         }
         self.closing |= finish;
@@ -1021,7 +1025,15 @@ impl Run<'_> {
         }
         let input = serde_json::from_str(args).map_err(|_| "invalid tool arguments")?;
         self.extend_if_needed(1);
-        self.calls.admit(name, &input, self.work.limits(self.s).1)?;
+        if let Err(skip) = self.calls.admit(name, &input, self.work.limits(self.s).1) {
+            // Always pair each requested call with a result. A skipped request
+            // must never reach the permission dialog or the tool executor.
+            self.closing |= skip != crate::turn::Skip::Repeat;
+            self.progress(if self.closing { "Wrapping up" } else { "Skipped a duplicate request" }, 0, 0, 0.0);
+            self.tool_event(json!({"id":id, "name":name, "args":input, "parent":parent,
+                "status":"skipped", "result":skip.message()}));
+            return Ok(skip.message().into());
+        }
         self.progress("Running tool", 0, 0, 0.0);
         Ok(self.call_tool(id, name, args, parent))
     }
@@ -1109,7 +1121,11 @@ impl Run<'_> {
         }
         self.tool_event(with("running", None));
         let (status, result) = match exec(&self.ctx, name, &args, &self.cancel) {
-            Ok(r) => ("done", r),
+            Ok(r) if matches!(name, "write_file" | "edit_file") && r.starts_with("Unchanged ") => ("unchanged", r),
+            Ok(r) => {
+                self.calls.completed(name, &args);
+                ("done", r)
+            }
             Err(e) => ("error", format!("Error: {e}")),
         };
         self.tool_event(with(status, Some(&result)));
@@ -1192,6 +1208,7 @@ impl Run<'_> {
                     Ok(result) => result,
                     Err(reason) => return reason,
                 };
+                if self.closing { return format!("The helper stopped. {r}"); }
                 msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
             }
         }
@@ -1427,6 +1444,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "original");
         assert!(!d.join("new").join("b.txt").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unchanged_content_does_not_create_an_undo_checkpoint() {
+        let d = std::env::temp_dir().join(format!("orbem-noop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let c = ctx(&d);
+        std::fs::write(d.join("a.txt"), "hello\r\n").unwrap();
+        assert!(write(&c, &json!({"path":"a.txt","content":"hello\r\n"})).unwrap().starts_with("Unchanged "));
+        assert!(edit(&c, &json!({"path":"a.txt","old_text":"hello\n","new_text":"hello\r\n"})).unwrap().starts_with("Unchanged "));
+        assert!(!d.join(".ckpt").exists());
+        assert!(write(&c, &json!({"path":"a.txt","content":"world\r\n"})).unwrap().starts_with("Replaced "));
+        assert_eq!(checkpoint_files(&d.join(".ckpt")).len(), 1);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

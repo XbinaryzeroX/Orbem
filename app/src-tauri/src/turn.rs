@@ -66,29 +66,73 @@ pub fn pass_budget(total: u32, left: u32, calls: u32, call_limit: u32) -> (u32, 
 #[derive(Default)]
 pub struct Calls {
     pub count: u32,
-    recent: VecDeque<(String, Value)>,
-    pub stopped: Option<String>,
+    // An invalidated entry still occupies its position in the eight-call window.
+    recent: VecDeque<Option<Attempt>>,
+    consecutive_skips: u32,
+}
+
+struct Attempt {
+    name: String,
+    args: Value,
+    ran: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Skip {
+    Repeat,
+    Loop,
+    Limit,
+}
+
+impl Skip {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Repeat => "NOT RUN: duplicate request. Use the previous results to make progress or choose a different step. Do not retry the same action.",
+            Self::Loop => "NOT RUN: repeated requests made no progress. Summarize confirmed work and what remains.",
+            Self::Limit => "NOT RUN: tool call limit reached. Summarize confirmed work and what remains.",
+        }
+    }
 }
 
 impl Calls {
-    pub fn admit(&mut self, name: &str, args: &Value, limit: u32) -> Result<(), String> {
-        if let Some(reason) = &self.stopped {
-            return Err(reason.clone());
+    pub fn looped(&self) -> bool {
+        self.consecutive_skips >= 3
+    }
+
+    // A command can be a build, test or other check whose inputs just changed.
+    // Keep refusals and unrelated actions in the guard, including earlier writes.
+    pub fn completed(&mut self, name: &str, args: &Value) {
+        if name == "run_command" {
+            if let Some(Some(last)) = self.recent.back_mut() {
+                last.ran = true;
+            }
+        } else if matches!(name, "write_file" | "edit_file") {
+            for slot in &mut self.recent {
+                let Some(a) = slot else { continue };
+                if (a.name == "run_command" && a.ran)
+                    || (a.name == "read_file" && a.args["path"] == args["path"]) {
+                    *slot = None;
+                }
+            }
         }
-        let repeated = self.recent.iter().filter(|(tool, input)| tool == name && input == args).count();
-        let reason = if self.count >= limit {
-            Some(format!("reached the limit of {limit} tool calls for this reply"))
-        } else if repeated >= 2 {
-            Some(format!("blocked a third identical {name} call in the last eight calls"))
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            self.stopped = Some(reason.clone());
-            return Err(reason);
+    }
+
+    pub fn admit(&mut self, name: &str, args: &Value, limit: u32) -> Result<(), Skip> {
+        if self.looped() {
+            return Err(Skip::Loop);
         }
+        if self.count >= limit {
+            return Err(Skip::Limit);
+        }
+        // Skips spend a request, never earn a continuation, and cannot push
+        // an earlier attempt out of the window by flooding it with duplicates.
         self.count += 1;
-        self.recent.push_back((name.to_owned(), args.clone()));
+        if self.recent.iter().flatten().filter(|a| a.name == name && a.args == *args).count() >= 2 {
+            self.consecutive_skips += 1;
+            return Err(if self.looped() { Skip::Loop } else { Skip::Repeat });
+        }
+        self.consecutive_skips = 0;
+        self.recent.push_back(Some(Attempt { name: name.to_owned(), args: args.clone(), ran: false }));
         if self.recent.len() > 8 {
             self.recent.pop_front();
         }
@@ -215,17 +259,83 @@ mod tests {
     }
 
     #[test]
-    fn stops_alternating_loops_and_limits_distinct_tools() {
+    fn skip_a_repeat_and_allow_a_different_approach() {
         let mut calls = Calls::default();
         for n in [1, 2, 1, 2] {
             calls.admit("read_file", &json!({"path":n}), 16).unwrap();
         }
-        assert!(calls.admit("read_file", &json!({"path":1}), 16).unwrap_err().contains("identical"));
-        assert!(calls.admit("other", &json!({}), 16).is_err());
-        assert_eq!(calls.count, 4);
+        assert_eq!(calls.admit("read_file", &json!({"path":1}), 16), Err(Skip::Repeat));
+        assert_eq!(calls.admit("read_file", &json!({"path":2}), 16), Err(Skip::Repeat));
+        calls.admit("other", &json!({}), 16).unwrap();
+        assert_eq!(calls.count, 7);
+        assert_eq!(calls.admit("read_file", &json!({"path":1}), 16), Err(Skip::Repeat));
+        assert!(!calls.looped());
+    }
+
+    #[test]
+    fn consecutive_duplicates_stop_execution_even_across_batches() {
+        let mut calls = Calls::default();
+        let args = json!({"command":"cargo test"});
+        for expected in [Ok(()), Ok(()), Err(Skip::Repeat), Err(Skip::Repeat), Err(Skip::Loop)] {
+            assert_eq!(calls.admit("run_command", &args, 32), expected);
+        }
+        assert!(calls.looped());
+        assert_eq!(calls.admit("other", &json!({}), 64), Err(Skip::Loop));
+        assert_eq!(calls.count, 5);
+    }
+
+    #[test]
+    fn another_edit_allows_the_same_check_after_two_continuations() {
+        let mut calls = Calls { count: 29, ..Default::default() };
+        let cmd = json!({"command":"cargo test"});
+        for (i, tool) in ["write_file", "write_file", "write_file", "edit_file"].iter().enumerate() {
+            let change = json!({"path":"example.rs","content":format!("version {i}")});
+            calls.admit(tool, &change, 96).unwrap();
+            calls.completed(tool, &change);
+            calls.admit("run_command", &cmd, 96).unwrap();
+            calls.completed("run_command", &cmd);
+        }
+        assert_eq!(calls.count, 37);
+        assert!(!calls.looped());
+    }
+
+    #[test]
+    fn file_changes_keep_refusals_and_unrelated_repeats_guarded() {
+        let mut calls = Calls::default();
+        for _ in 0..2 {
+            calls.admit("run_command", &json!({"command":"declined"}), 16).unwrap();
+            calls.admit("read_file", &json!({"path":"a"}), 16).unwrap();
+            calls.admit("read_file", &json!({"path":"b"}), 16).unwrap();
+        }
+        calls.admit("write_file", &json!({"path":"a"}), 16).unwrap();
+        calls.completed("write_file", &json!({"path":"a"}));
+        assert_eq!(calls.admit("run_command", &json!({"command":"declined"}), 16), Err(Skip::Repeat));
+        assert_eq!(calls.admit("read_file", &json!({"path":"b"}), 16), Err(Skip::Repeat));
+        calls.admit("read_file", &json!({"path":"a"}), 16).unwrap();
+    }
+
+    #[test]
+    fn invalidating_command_history_does_not_extend_the_window() {
+        let mut calls = Calls::default();
+        for _ in 0..2 {
+            calls.admit("list_files", &json!({}), 16).unwrap();
+        }
+        for n in 0..4 {
+            let change = json!({"path":"a","content":n});
+            calls.admit("run_command", &json!({"command":"cargo test"}), 16).unwrap();
+            calls.completed("run_command", &json!({"command":"cargo test"}));
+            calls.admit("write_file", &change, 16).unwrap();
+            calls.completed("write_file", &change);
+        }
+        calls.admit("list_files", &json!({}), 16).unwrap();
+    }
+
+    #[test]
+    fn tool_budget_remains_a_hard_limit() {
         let mut calls = Calls::default();
         calls.admit("a", &json!({}), 1).unwrap();
-        assert!(calls.admit("b", &json!({}), 1).is_err());
+        assert_eq!(calls.admit("b", &json!({}), 1), Err(Skip::Limit));
+        assert_eq!(calls.count, 1);
     }
 
     #[test]

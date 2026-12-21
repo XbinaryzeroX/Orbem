@@ -1106,6 +1106,7 @@ function metaText(m) {
   if (meta.reason === "cancelled") tag = '<span class="tag stopped">stopped</span>';
   if (meta.reason === "length") tag = '<span class="tag stopped">hit max output</span>';
   if (meta.reason === "budget") tag = '<span class="tag stopped">wrapped up at limit</span>';
+  if (meta.reason === "loop") tag = '<span class="tag stopped">paused after repeated requests</span>';
   if (meta.compactions) bits.push(`${meta.compactions} compaction${meta.compactions === 1 ? "" : "s"}`);
   if (meta.continuations) bits.push(`${meta.continuations} automatic continuation${meta.continuations === 1 ? "" : "s"}`);
   if (meta.reason === "error") tag = `<span class="tag error" title="${esc(meta.error || "")}">error</span>`;
@@ -1159,12 +1160,17 @@ function toolSummary(t) {
   if (t.name === "search_files") return `"${a.text || ""}"${a.path ? ` in ${a.path}` : ""}`;
   return a.path || ".";
 }
+function inactiveToolLabel(t) {
+  if (t.status === "unchanged") return "Unchanged";
+  if (t.status === "skipped" || t.status === "denied") return "Skipped " + (t.name || "tool").replaceAll("_", " ");
+  return "";
+}
 function toolCard(t, all) {
   const mcpName = /^mcp__(.+?)__(.+)$/.exec(t.name || "");
   const [verb, ic] = TOOL_LABEL[t.name] || (mcpName ? [`${mcpName[1]} · ${mcpName[2].replace(/_/g, " ")}`, "plug"] : [t.name, "plug"]);
   const st = t.status || "running", a = t.args || {};
   const kids = (all || []).filter((c) => c.parent === t.id);
-  const stText = { running: "running…", waiting: "needs your OK", done: "", error: "error", denied: "not run" }[st] ?? st;
+  const stText = { running: "running…", waiting: "needs your OK", done: "", error: "error", denied: "not run", skipped: "not run", unchanged: "" }[st] ?? st;
   const body = [
     t.name === "write_file" && a.content != null ? `<pre class="tool-io">${esc(String(a.content).slice(0, 6000))}</pre>` : "",
     t.name === "edit_file" ? `<pre class="tool-io diff">${esc(String(a.old_text || "").split("\n").map((l) => "- " + l).join("\n") + "\n" + String(a.new_text || "").split("\n").map((l) => "+ " + l).join("\n"))}</pre>` : "",
@@ -1173,11 +1179,11 @@ function toolCard(t, all) {
     t.result ? `<pre class="tool-io">${esc(t.result)}</pre>` : "",
   ].join("");
   const open = st === "waiting" || (t.name === "spawn_subagent" && st === "running");
-  if (t.name === "canvas" && st !== "running") {   // a canvas is a card you open, not a log entry
+  if (t.name === "canvas" && st === "done") {   // a canvas is a card you open, not a log entry
     return `<button class="canvas-card" data-canvas="${esc(a.title || "")}">${icon("pencil")}<span><b>${esc(a.title || "Canvas")}</b><small>${a.kind === "code" ? esc(a.language || "code") : "document"} · open in canvas</small></span></button>`;
   }
   return `<div class="tool-card st-${esc(st)}" data-call="${esc(t.id)}"><details${open ? " open" : ""}>
-    <summary>${icon(ic)}<b>${esc(verb)}</b><code>${esc(String(toolSummary(t) || "").slice(0, 160))}</code><span class="tool-st">${esc(stText)}</span></summary>${body}</details>
+    <summary>${icon(ic)}<b>${esc(inactiveToolLabel(t) || verb)}</b><code>${esc(String(toolSummary(t) || "").slice(0, 160))}</code><span class="tool-st">${esc(stText)}</span></summary>${body}</details>
     ${st === "waiting" ? `<div class="tool-ask"><span>${t.ask ? esc(t.ask) : t.name === "run_command" ? "Run this command?" : mcpName ? "Allow this connector action?" : "Make this change?"}</span>
       <button class="primary sm" data-allow="${esc(t.id)}">Allow</button><button class="ghost sm" data-deny="${esc(t.id)}">Deny</button></div>` : ""}</div>`;
 }
@@ -1272,6 +1278,13 @@ function addRunButtons(el) {
   });
 }
 
+function canContinue(meta) {
+  if (!meta || meta.undone) return false;
+  if (["length", "budget", "loop"].includes(meta.reason)) return true;
+  // Replies saved by v0.2.0 before the loop guard could recover.
+  return meta.reason === "error" && /^blocked a third identical .+ call in the last eight calls$/.test(meta.error || "");
+}
+
 function renderAssistantActions(el) {
   const m = el._m;
   const fb = m.feedback || 0;
@@ -1281,7 +1294,7 @@ function renderAssistantActions(el) {
     <button class="act${fb === -1 ? " on" : ""}" data-a="down" title="Bad response">${icon("thumbDown")}</button>
     <button class="act${state.speakingId === m.id ? " on" : ""}" data-a="speak" title="Read aloud">${icon("speaker")}</button>
     <button class="act regen-act" data-a="regen" title="Regenerate">${icon("regen")}</button>
-    ${["length", "budget"].includes(m.meta?.reason) && !m.meta?.undone ? '<button class="act continue-act" data-a="continue" title="Keep completed work and resume in a new turn">Continue</button>' : ""}
+    ${canContinue(m.meta) ? '<button class="act continue-act" data-a="continue" title="Keep completed work and resume in a new turn">Continue</button>' : ""}
     ${m.meta && m.meta.checkpoint ? (m.meta.undone
       ? `<span class="undo-done" title="This reply's file changes were undone">${icon("regen")} Changes undone</span>`
       : `<button class="act undo-act" data-a="undo" title="Undo this reply's file changes">${icon("regen")}<span>Undo changes</span></button>`) : ""}
@@ -1737,7 +1750,7 @@ function toolStatus(t) {
   const target = ["read_file", "edit_file", "write_file", "list_files", "search_files", "read_page"].includes(t.name)
     ? String(toolSummary(t) || "").slice(0, 96) : "";
   const verb = t.status === "running" ? (action[t.name] || t.name.replaceAll("_", " "))
-    : t.status === "denied" ? "Skipped" : t.status === "error" ? "Failed" : TOOL_LABEL[t.name]?.[0] || t.name;
+    : t.status === "error" ? "Failed" : inactiveToolLabel(t) || TOOL_LABEL[t.name]?.[0] || t.name;
   return [verb, target].filter(Boolean).join(" ");
 }
 
