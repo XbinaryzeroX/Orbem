@@ -3,9 +3,11 @@
 
 mod agent;
 mod browser;
+mod compact;
 mod db;
 mod engine;
 mod git;
+mod inference;
 mod llama;
 mod markdown;
 mod models;
@@ -17,6 +19,7 @@ mod mcp;
 mod pc;
 mod site;
 mod terminal;
+mod turn;
 
 use db::{Assistant, Conversation, Db, Message, Project, SearchHit};
 use engine::{Engine, ModelStatus};
@@ -25,8 +28,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use settings::Settings;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use terminal::Terminal;
 
 pub struct AppState {
@@ -35,6 +39,7 @@ pub struct AppState {
     pub settings_path: PathBuf,
     pub db_path: PathBuf,
     pub engine: Arc<Engine>,
+    compact_cancel: Mutex<Option<Arc<AtomicBool>>>,
     /// terminal tabs (tab 1 always exists)
     pub terminals: Mutex<std::collections::BTreeMap<u32, Arc<Terminal>>>,
     pub term_start: PathBuf,
@@ -287,12 +292,7 @@ fn build_history(db: &Db, conversation_id: &str, s: &Settings) -> R<Vec<Value>> 
         });
     }
     let mut messages = db.messages(conversation_id)?;
-    // compacted (/compact): older messages are replaced by the latest summary
-    let summary = messages.iter().rposition(|m| is_summary(m)).map(|i| {
-        let text = messages[i].content.clone();
-        messages.drain(..=i);
-        text
-    });
+    let summary = restore_summary(&mut messages);
     // website requests (or chats that already built one) get the file-naming instructions the live
     // preview needs; other chats keep the plain prompt the model was trained and scored on
     // (llama.cpp models are agents: they write website files with their tools instead)
@@ -322,7 +322,7 @@ fn build_history(db: &Db, conversation_id: &str, s: &Settings) -> R<Vec<Value>> 
         (sys, false) => sys,
     };
     let sys = match (sys, summary) {
-        (sys, Some(sum)) => Some(format!("{}{}{COMPACT_HEADER}{sum}", sys.unwrap_or_default(), "\n\n")),
+        (sys, Some(sum)) => Some(format!("{}\n\n{}{sum}", sys.unwrap_or_default(), compact::HEADER)),
         (sys, None) => sys,
     };
     if let Some(sys) = sys {
@@ -356,6 +356,9 @@ fn build_history(db: &Db, conversation_id: &str, s: &Settings) -> R<Vec<Value>> 
                 "{text}\n\n[The user attached {} ({}), but the current model can't see images.]",
                 if images.len() == 1 { "an image" } else { "images" }, names.join(", "))}));
         }
+    }
+    if s.model_choice == "gguf" {
+        turn::mask(&mut out, 4);
     }
     Ok(out)
 }
@@ -392,23 +395,57 @@ fn is_summary(m: &Message) -> bool {
     m.role == "system" && m.meta.get("compact").and_then(|v| v.as_bool()) == Some(true)
 }
 
-const COMPACT_HEADER: &str = "## Earlier in this conversation (compacted)\nThe older messages of this conversation were \
-replaced by this summary to save context. Treat it as what happened so far and continue from it.\n\n";
-
-const COMPACT_PROMPT: &str = "Write a summary of this conversation so far. It will REPLACE the older messages in your context, \
-so it must let you continue the work seamlessly without them. Use these Markdown sections:\n\
-1. **Goal**: what the user wants overall, with their exact requirements, preferences and constraints.\n\
-2. **Done so far**: what was built or changed, with every file path and what each file now contains or does.\n\
-3. **Decisions**: the choices made and why.\n\
-4. **Current state**: what works, what is broken, the latest errors word for word, commands run and their results.\n\
-5. **Next steps**: what remains, in order, and exactly what you were doing at the end.\n\
-6. **Details to keep**: names, URLs, versions, numbers and short code snippets the work depends on, exactly.\n\
-Aim for 600 to 1,200 words: keep every fact needed to continue, drop chatter and anything already resolved. Do not invent anything that did not happen. Do not call tools; reply with the summary only.";
+/// Apply only to a working copy. The full reply, original tool cards and undo
+/// checkpoint remain in SQLite. Offsets on tool cards are in JavaScript units.
+fn restore_summary(messages: &mut Vec<Message>) -> Option<String> {
+    for i in (0..messages.len()).rev() {
+        let m = &mut messages[i];
+        if is_summary(m) {
+            let summary = m.content.clone();
+            messages.drain(..=i);
+            return Some(summary);
+        }
+        if m.role != "assistant" || m.meta["undone"] == true { continue; }
+        let checkpoint = &m.meta["mid_summary"];
+        let (Some(text), Some(bytes), Some(count)) = (checkpoint["text"].as_str(),
+            checkpoint["bytes"].as_u64(), checkpoint["tools"].as_u64()) else { continue };
+        if text.is_empty() || !m.content.is_char_boundary(bytes as usize)
+            || count > m.meta["tools"].as_array().map_or(0, Vec::len) as u64 { continue; }
+        let summary = text.to_owned();
+        let units = m.content[..bytes as usize].encode_utf16().count() as u64;
+        m.content.drain(..bytes as usize);
+        if let Some(tools) = m.meta["tools"].as_array_mut() {
+            tools.drain(..count as usize);
+            for tool in tools {
+                tool["offset"] = json!(tool["offset"].as_u64().unwrap_or(0).saturating_sub(units));
+            }
+        }
+        let keep = messages[..i].iter().rposition(|m| m.role == "user").unwrap_or(i);
+        messages.drain(..keep);
+        return Some(summary);
+    }
+    None
+}
 
 /// /compact: summarize the conversation with the model and store the summary as a "summary" message.
 /// From then on the model sees the summary (in its system prompt) plus the messages after it.
 #[tauri::command]
 async fn compact_conversation(app: AppHandle, conversation_id: String, focus: Option<String>, auto: Option<bool>) -> R<Message> {
+    let state = app.state::<AppState>();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = state.compact_cancel.lock().unwrap();
+        if active.is_some() {
+            return Err("already compacting a conversation".into());
+        }
+        *active = Some(cancel.clone());
+    }
+    let result = compact_chat(&app, conversation_id, focus, auto, cancel).await;
+    *state.compact_cancel.lock().unwrap() = None;
+    result
+}
+
+async fn compact_chat(app: &AppHandle, conversation_id: String, focus: Option<String>, auto: Option<bool>, cancel: Arc<AtomicBool>) -> R<Message> {
     let state = app.state::<AppState>();
     let s = state.settings.lock().unwrap().clone();
     if s.model_choice != "gguf" {
@@ -419,19 +456,23 @@ async fn compact_conversation(app: AppHandle, conversation_id: String, focus: Op
         return Err(format!("the model is not ready ({})", st.state));
     }
     let port = state.engine.inner.lock().unwrap().llama_port.ok_or("the model is not running")?;
-    let (hist, n_msgs) = {
+    let (mut msgs, n_msgs, pinned) = {
         let db = state.db.lock().unwrap();
-        let all = db.messages(&conversation_id)?;
-        let since = all.iter().rposition(|m| is_summary(m)).map(|i| i + 1).unwrap_or(0);
-        if all.len() - since < 2 {
+        let mut all = db.messages(&conversation_id)?;
+        let last = all.iter().rposition(is_summary);
+        let since = last.map_or(0, |i| i + 1);
+        let n_msgs = all.len() - since;
+        if n_msgs < 2 {
             return Err("there is nothing new to compact yet".into());
         }
-        (build_history(&db, &conversation_id, &s)?, all.len() - since)
+        let pinned = restore_summary(&mut all).map(|text| compact::pins(&text).to_owned()).unwrap_or_default();
+        (build_history(&db, &conversation_id, &s)?, n_msgs, pinned)
     };
-    let before: u32 = hist.iter().map(llama::estimate_tokens).sum();
+    let before: u32 = msgs.iter().map(llama::estimate_tokens).sum();
+    turn::mask(&mut msgs, 0);
     let ctx = s.gguf_ctx_now();
-    let (mut msgs, _) = llama::fit_messages(hist, ctx.saturating_sub(6_000).max(2_048));
-    let mut ask = COMPACT_PROMPT.to_string();
+    let limit = compact::budget(ctx);
+    let mut ask = compact::PROMPT.to_string();
     if let Some(f) = focus.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
         ask.push_str(&format!("\n\nPay particular attention to: {f}"));
     }
@@ -443,38 +484,37 @@ async fn compact_conversation(app: AppHandle, conversation_id: String, focus: Op
         docs: conversation_documents(&state.engine, &conversation_id), pc: pc_control(&s), web: s.web_search };
     let kind = if tools_on { agent::Tools::Code } else if s.web_search || s.pc_control { agent::Tools::Chat } else { agent::Tools::None };
     let tools = agent::prepare(&actx, &mut msgs, kind);
-    msgs.push(json!({"role": "user", "content": ask}));
-    let (temp, top_p) = agent::sampling(s.temperature, false);
+    // Fit the actual system prompt and reserve the smaller generation budget.
+    // Keep as many source turns as possible for the initial extraction of rules.
+    let instruction = json!({"role": "user", "content": ask});
+    let reserve = limit + llama::estimate_tokens(&instruction) + if tools.is_empty() { 0 } else { 1_500 };
+    let (mut msgs, _) = llama::fit_messages(msgs, ctx.saturating_sub(reserve));
+    msgs.push(instruction);
+    // Use greedy decoding for the structured handoff, independently of chat temperature.
     let mut body = json!({
-        "messages": msgs, "max_tokens": 6144, "temperature": temp, "top_p": top_p, "top_k": 20, "min_p": 0.0,
-        "id_slot": 0, "cache_prompt": true, "chat_template_kwargs": {"enable_thinking": false},
+        "messages": msgs, "id_slot": 0, "cache_prompt": true,
     });
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
     let engine = state.engine.clone();
     let conv = conversation_id.clone();
+    let stall = std::time::Duration::from_secs(s.gguf_stall_seconds.into());
+    let stop = cancel.clone();
     let (summary, prompt_tokens) = tauri::async_runtime::spawn_blocking(move || -> R<(String, u64)> {
         llama::slot_switch(&engine, port, &conv); // the chat's processed history is reused, not re-read
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(900))).build().into();
-        let mut r = agent.post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
-            .header("Content-Type", "application/json").send(body.to_string())
-            .map_err(|e| format!("the model could not write the summary: {e}"))?;
-        let v: Value = serde_json::from_str(&r.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string();
-        // a thinking model may still put its reasoning first
-        let mut text = text.rsplit_once("</think>").map(|(_, t)| t.trim().to_string()).unwrap_or(text);
-        if text.len() < 40 {
-            return Err("the model returned an empty summary".into());
-        }
-        if v["choices"][0]["finish_reason"].as_str() == Some("length") {
-            text.push_str("\n\n_(The summary reached its length limit and may end early.)_");
-        }
-        Ok((text, v["usage"]["prompt_tokens"].as_u64().unwrap_or(0)))
+        compact::summarize(port, body, &pinned, limit, &stop, stall, |processed, total, tokens| {
+            let _ = engine.app().emit("compact-progress", json!({
+                "conversation_id": conv, "total":total, "processed":processed, "tokens":tokens
+            }));
+        })
     }).await.map_err(|e| e.to_string())??;
     // real token counts (llama.cpp's tokenizer), not the 3-characters-a-token estimate
     let instr_tokens = llama::count_tokens(port, &ask).unwrap_or(0) as u64;
     let before = if prompt_tokens > 0 { prompt_tokens.saturating_sub(instr_tokens + 10) } else { before as u64 };
+    if cancel.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+    }
     let db = state.db.lock().unwrap();
     let m = db.add_message(&conversation_id, "system", &summary, &json!({
         "compact": true, "auto": auto.unwrap_or(false), "focus": focus, "messages_replaced": n_msgs, "context_before": before,
@@ -957,11 +997,15 @@ fn agent_decide(call_id: String, allow: bool) -> bool {
 /// Settings for one reply. A website reply is several whole files (Granite's bakery site was about
 /// 2,600 tokens), so when the chat is building a website it gets room for that: at least 4,096 output
 /// tokens and an 8,192-token context, and Low effort's 512-token cap is lifted. Other chats are unchanged.
-fn gen_settings(s: &Settings, hist: &[Value]) -> Settings {
+fn gen_settings(s: &Settings, hist: &[Value], mode: &str) -> Settings {
     let building = hist.first().is_some_and(|m| {
         m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains(settings::BUILD_INSTRUCTIONS))
     });
     let mut g = s.clone();
+    if s.model_choice == "gguf" && mode == "code" {
+        g.gguf_reply_tokens = s.gguf_code_tokens;
+        g.gguf_tool_limit = s.gguf_code_tool_limit;
+    }
     if building {
         if g.effort == "low" {
             g.effort = "medium".into();
@@ -1090,7 +1134,7 @@ fn send_message(
         let conv = db.get_conversation(&conversation_id)?.unwrap();
         (m, conv, build_history(&db, &conversation_id, &s)?)
     };
-    let gs = gen_settings(&s, &hist);
+    let gs = gen_settings(&s, &hist, &conversation.mode);
     let (gen_id, error) = match state.engine.generate(&conversation_id, hist, &gs) {
         Ok(id) => (Some(id), None),
         Err(e) => (None, Some(e)),
@@ -1115,7 +1159,7 @@ fn regenerate(state: State<'_, AppState>, conversation_id: String) -> R<String> 
         db.delete_trailing_assistant(&conversation_id)?;
         build_history(&db, &conversation_id, &s)?
     };
-    let gs = gen_settings(&s, &hist);
+    let gs = gen_settings(&s, &hist, &conversation_mode(&state.engine, &conversation_id));
     state.engine.generate(&conversation_id, hist, &gs)
 }
 
@@ -1132,7 +1176,7 @@ fn edit_message(state: State<'_, AppState>, message_id: i64, content: String) ->
         let m = db.edit_user_message(message_id, content.trim_end())?;
         (m.conversation_id.clone(), build_history(&db, &m.conversation_id, &s)?)
     };
-    let gs = gen_settings(&s, &hist);
+    let gs = gen_settings(&s, &hist, &conversation_mode(&state.engine, &conv_id));
     state.engine.generate(&conv_id, hist, &gs)
 }
 
@@ -1143,6 +1187,10 @@ fn set_feedback(state: State<'_, AppState>, message_id: i64, value: i64) -> R<()
 
 #[tauri::command]
 fn stop_generation(state: State<'_, AppState>) -> R<bool> {
+    if let Some(stop) = state.compact_cancel.lock().unwrap().as_ref() {
+        stop.store(true, Ordering::SeqCst);
+        return Ok(true);
+    }
     state.engine.cancel()
 }
 
@@ -1163,9 +1211,12 @@ fn save_settings(state: State<'_, AppState>, settings: Settings) -> R<SaveResult
     settings.validate()?;
     std::fs::create_dir_all(settings.workspace_dir.trim()).map_err(|e| format!("could not create the projects folder: {e}"))?;
     let old = state.settings.lock().unwrap().clone();
+    let reload = old.model_key() != settings.model_key();
+    if reload && (state.engine.active_conversation().is_some() || state.compact_cancel.lock().unwrap().is_some()) {
+        return Err("wait for this reply to finish or press Stop before reloading the model".into());
+    }
     settings.save(&state.settings_path)?;
     *state.settings.lock().unwrap() = settings.clone();
-    let reload = old.model_key() != settings.model_key();
     if reload {
         let engine = state.engine.clone();
         std::thread::spawn(move || engine.start(&settings));
@@ -1823,6 +1874,7 @@ fn main() {
                 settings_path,
                 db_path,
                 engine: engine.clone(),
+                compact_cancel: Mutex::new(None),
                 terminals: Mutex::new([(1, Terminal::new(app.handle().clone(), term_start.clone(), 1))].into_iter().collect()),
                 term_start,
                 plugins: Mutex::new(vec![]),
@@ -1963,6 +2015,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn code_budgets_are_separate_from_chat_and_context() {
+        let s = Settings { model_choice:"gguf".into(), ..Default::default() };
+        let code = gen_settings(&s, &[], "code");
+        let chat = gen_settings(&s, &[], "chat");
+        assert_eq!((code.gguf_reply_tokens, code.gguf_tool_limit), (8192, 32));
+        assert_eq!((chat.gguf_reply_tokens, chat.gguf_tool_limit), (4096, 16));
+        assert_eq!(chat.model_key(), code.model_key());
+    }
+
+    #[test]
+    fn mid_task_summary_replays_request_and_post_summary_work_once() {
+        let db = Db::open_in_memory().unwrap();
+        let c = db.create_conversation(None, None).unwrap();
+        let s = Settings { model_choice:"gguf".into(), ..Default::default() };
+        let summary = "## Pinned\n- Never remove input.\n\n## Progress\nFirst file written.";
+        db.add_message(&c.id, "user", "old topic", &json!({})).unwrap();
+        db.add_message(&c.id, "user", "finish the build", &json!({})).unwrap();
+        let before = "first step 🦀";
+        let text = format!("{before}test now. done.");
+        let m = db.add_message(&c.id, "assistant", &text, &json!({
+            "mid_summary":{"bytes":before.len(),"tools":1,"text":summary},
+            "tools":[
+                {"id":"old","name":"write_file","args":{},"result":"old blob","offset":0},
+                {"id":"new","name":"run_command","args":{},"result":"test passed","offset":before.encode_utf16().count()+9}
+            ]
+        })).unwrap();
+        db.add_message(&c.id, "user", "and next?", &json!({})).unwrap();
+        let h = build_history(&db, &c.id, &s).unwrap();
+        assert!(h[0]["content"].as_str().unwrap().contains(summary));
+        assert_eq!(h[1]["content"], "finish the build");
+        assert_eq!(h[2]["content"], "test now.");
+        assert_eq!(h[3]["content"], "test passed");
+        assert_eq!(h[4]["content"], " done.");
+        assert_eq!(h[5]["content"], "and next?");
+        assert!(!json!(h).to_string().contains("old blob"));
+        assert_eq!(db.get_message(m.id).unwrap().unwrap().content, text);
+    }
+
+    #[test]
+    fn large_code_turn_replays_pointers_and_preserves_original_tool_cards() {
+        let db = Db::open_in_memory().unwrap();
+        let c = db.create_conversation(None, None).unwrap();
+        let s = Settings { model_choice: "gguf".into(), ..Default::default() };
+        let calls: Vec<_> = (0..92).map(|i| json!({
+            "id": format!("call-{i}"), "name":"write_file", "offset":0,
+            "args":{"path":format!("{i}.rs"), "content":"x".repeat(2300)},
+            "result":"y".repeat(1300)
+        })).collect();
+        db.add_message(&c.id, "user", "Keep the input files.", &json!({})).unwrap();
+        let reply = db.add_message(&c.id, "assistant", "Work so far", &json!({"tools":calls})).unwrap();
+        let full = replay_agent_steps(&reply.content, &calls);
+        let mut masked = build_history(&db, &c.id, &s).unwrap();
+        let size = |msgs: &[Value]| msgs.iter().map(llama::estimate_tokens).sum::<u32>();
+        assert!(size(&masked) < size(&full) / 4);
+        assert_eq!(masked.iter().filter(|m| m["role"] == "tool").count(), 92);
+        assert!(masked.iter().any(|m| m["content"] == "y".repeat(1300)));
+        turn::mask(&mut masked, 0);
+        assert!(!json!(masked).to_string().contains(&"x".repeat(2300)));
+        assert_eq!(db.get_message(reply.id).unwrap().unwrap().meta["tools"], json!(calls));
+        println!("Estimated prompt tokens, full {} and compact input {}", size(&full), size(&masked));
+    }
+
+    #[test]
     fn compact_summary_replaces_older_messages() {
         let db = Db::open_in_memory().unwrap();
         let c = db.create_conversation(None, None).unwrap();
@@ -2007,10 +2122,10 @@ mod tests {
         s.effort = "low".into();
         s.context_tokens = 4096;
         s.max_new_tokens = 1536;
-        let g = gen_settings(&s, &h3);
+        let g = gen_settings(&s, &h3, "chat");
         assert_eq!((g.effort.as_str(), g.max_new_tokens, g.context_tokens), ("medium", 4096, 8192));
         assert_eq!(settings::effort_params(&g).max_new_tokens, 4096);
-        assert_eq!(gen_settings(&s, &h2), s, "other chats keep their settings");
+        assert_eq!(gen_settings(&s, &h2, "chat"), s, "other chats keep their settings");
         assert!(!build_history(&db, &c3.id, &s).unwrap()[0]["content"].as_str().unwrap().contains("briefly"));
         s.effort = "medium".into();
         s.live_preview = false;

@@ -242,6 +242,13 @@
 <div id="menu" class="menu" hidden></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
+<!-- floating toolbar shown when you select text inside a message -->
+<div id="sel-quote" class="sel-quote" role="toolbar" aria-label="Selection" hidden>
+  <button data-sel="quote" title="Quote this in your message">❝<span>Quote</span></button>
+  <button data-sel="add" title="Attach this text to your next message">＋<span>Add to message</span></button>
+  <button data-sel="copy" title="Copy">Copy</button>
+</div>
+
 <dialog id="search-dlg" class="search-dlg">
   <div class="search-head"><i data-icon="search"></i><input id="search-input" placeholder="Search chats…" autocomplete="off"></div>
   <div id="search-results" class="search-results"></div>

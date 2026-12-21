@@ -433,6 +433,14 @@ impl Engine {
                     let _ = self.app.emit("gen-replace", payload);
                 }
             }
+            "mid-summary" => {
+                if let Some(a) = g.active.as_mut().filter(|a| Some(&a.gen_id) == id.as_ref()) {
+                    a.meta["mid_summary"] = json!({
+                        "text": v["text"], "bytes": a.buf.len(),
+                        "tools": a.meta["tools"].as_array().map_or(0, Vec::len)
+                    });
+                }
+            }
             "done" => {
                 if g.active.as_ref().map(|a| &a.gen_id) != id.as_ref() {
                     return;
@@ -440,10 +448,11 @@ impl Engine {
                 let mut a = g.active.take().unwrap();
                 g.status.state = "ready".into();
                 drop(g);
-                for k in ["reason", "tokens", "seconds", "tok_s", "ttft_s", "prompt_tokens"] {
-                    a.meta[k] = v[k].clone();
+                for k in ["reason", "tokens", "seconds", "tok_s", "ttft_s", "prompt_tokens", "last_output", "error",
+                    "continuations", "compactions", "max_new_tokens"] {
+                    if let Some(value) = v.get(k) { a.meta[k] = value.clone(); }
                 }
-                self.finish(a, v["reason"].as_str().unwrap_or("eos").to_string(), None);
+                self.finish(a, v["reason"].as_str().unwrap_or("eos").to_string(), v["error"].as_str().map(str::to_string));
                 self.emit_status();
             }
             "error" => {
@@ -479,7 +488,7 @@ impl Engine {
         if self.log_path.parent().is_some_and(|d| d.join("checkpoints").join(&a.gen_id).join("manifest.json").is_file()) {
             a.meta["checkpoint"] = json!(a.gen_id);
         }
-        if !a.buf.trim().is_empty() || !a.think.trim().is_empty() {
+        if !a.buf.trim().is_empty() || !a.think.trim().is_empty() || a.meta["tools"].is_array() {
             let state = self.app.state::<AppState>();
             let db = state.db.lock().unwrap();
             match db.add_message(&a.conversation_id, "assistant", &a.buf, &a.meta) {
@@ -523,15 +532,19 @@ impl Engine {
                 });
                 Self::write_line(&mut g, &req)?;
             }
+            let gguf = g.llama_port.is_some();
+            if gguf {
+                g.cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            }
             let meta = json!({
                 "model": g.status.model,
                 "adapter": g.status.adapter,
                 "device": g.status.device,
                 "temperature": s.temperature,
-                "max_new_tokens": eff.max_new_tokens,
+                "max_new_tokens": if gguf { s.gguf_reply_tokens } else { eff.max_new_tokens },
                 "thinking": eff.thinking,
                 "effort": s.effort,
-                "context_tokens": s.context_tokens,
+                "context_tokens": if gguf { s.gguf_ctx_now() } else { s.context_tokens },
             });
             g.active = Some(ActiveGen {
                 gen_id: gen_id.clone(),

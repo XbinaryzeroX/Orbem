@@ -15,7 +15,8 @@ use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
+use tauri::Emitter;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -642,14 +643,35 @@ pub fn run_command(dir: &Path, cmd: &str, timeout: Duration, cancel: &AtomicBool
         let stopped = cancel.load(Ordering::SeqCst);
         if stopped || t0.elapsed() > timeout {
             // end the whole process tree (a command may have started others)
-            let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-            let _ = child.wait();
+            let mut kill_tree = Command::new("taskkill");
+            kill_tree.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                kill_tree.creation_flags(0x0800_0000);
+            }
+            // Some environments deny taskkill. Never wait indefinitely for a
+            // command that failed to terminate after a timeout or Stop.
+            let tree_stopped = kill_tree.status().is_ok_and(|s| s.success());
+            if !tree_stopped && child.kill().is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+                break "could not stop the command. It may still be running".into();
+            }
+            let _ = child.try_wait();
             break if stopped { "stopped by the user".into() } else { format!("timed out after {} s and was stopped", timeout.as_secs()) };
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    // A background child can inherit the pipes after PowerShell exits. Do
+    // not block the agent forever joining readers still waiting for EOF.
+    let drain = Instant::now();
+    while pumps.iter().any(|p| !p.is_finished()) && drain.elapsed() < Duration::from_secs(1)
+        && !cancel.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     for p in pumps {
-        let _ = p.join();
+        if p.is_finished() {
+            let _ = p.join();
+        }
     }
     let text = String::from_utf8_lossy(&out.lock().unwrap()).trim_end().to_string();
     cap(format!("{status}\n{}", if text.is_empty() { "(no output)" } else { &text }))
@@ -699,10 +721,16 @@ pub struct Run<'a> {
     pub ctx_tokens: u32,
     // totals for the reply
     pub n_out: u64,
+    pub calls: crate::turn::Calls,
+    pub work: crate::turn::Work,
+    pub code: bool,
+    pub last_output: u64,
     pub n_prompt: u64,
     pub first: Option<f64>,
     pub t0: Instant,
     pub length_hit: bool,
+    /// A single main-agent pass with tools disabled, including after a cut-off tool call.
+    pub closing: bool,
     /// PC control in this reply: Esc watch + on-screen bar, from the first action on
     pub pc: Option<crate::pc::Session>,
     /// screenshots to show the model after this round of tool calls
@@ -712,6 +740,7 @@ pub struct Run<'a> {
 struct Step {
     text: String,
     calls: Vec<(String, String, String)>, // id, name, arguments (JSON text)
+    interrupted: bool,
 }
 
 impl Run<'_> {
@@ -719,8 +748,94 @@ impl Run<'_> {
         self.engine.handle(self.epoch, v);
     }
 
-    fn tool_event(&self, call: Value) {
+    fn tool_event(&mut self, call: Value) {
+        let result = call["result"].as_str().unwrap_or_default();
+        if call["status"] == "done" && call["name"] != "spawn_subagent"
+            && !result.starts_with("Error:") && !result.starts_with("timed out")
+            && (call["name"] != "run_command" || result.lines().next() == Some("exit code 0")) {
+            self.work.completed += 1;
+        }
         self.emit(json!({"ev": "tool", "id": self.gen_id, "call": call}));
+    }
+
+    fn extend_if_needed(&mut self, pending: usize) {
+        if self.code && !self.closing && self.calls.stopped.is_none()
+            && self.work.extend(self.s, self.n_out, self.calls.count, pending) {
+            self.progress("Continuing task", 0, 0, 0.0);
+        }
+    }
+
+    /// Compact only between complete batches. Never interrupt a write, replay
+    /// tools, drop an approval or reset the counters to make room for a summary.
+    fn compact_active(&mut self, msgs: &mut Vec<Value>, request: &Value, tools: &[Value]) -> Result<(), String> {
+        use crate::{compact, llama, turn};
+        if !self.s.auto_compact || self.calls.count == 0 || self.closing { return Ok(()); }
+        let estimate = |history: &[Value]| history.iter().map(llama::estimate_tokens).sum::<u32>() + 1500;
+        let before = estimate(msgs);
+        let usage = before.max((self.n_prompt + self.last_output) as u32);
+        if !self.work.should_compact(self.s, usage, self.ctx_tokens, self.calls.count) {
+            return Ok(());
+        }
+        self.work.last_compact = Some(self.calls.count);
+        let Some(last_batch) = msgs.iter().rposition(|m| m["tool_calls"].is_array()) else { return Ok(()) };
+        let system = msgs.first().filter(|m| m["role"] == "system")
+            .and_then(|m| m["content"].as_str()).unwrap_or_default();
+        let (base, old) = system.rsplit_once(compact::HEADER).unwrap_or((system, ""));
+        let mut source = msgs.clone();
+        turn::mask(&mut source, 0);
+        let limit = compact::budget(self.ctx_tokens);
+        let ask = format!("{}\n\nThis task is still running. Include work already verified, remaining steps, blockers and the next action. Do not perform actions.", compact::PROMPT);
+        let reserve = limit + 1500 + ask.len() as u32 / 3 + 128;
+        let (mut source, _) = llama::fit_messages(source, self.ctx_tokens.saturating_sub(reserve));
+        if estimate(&source) + limit + 512 >= self.ctx_tokens {
+            turn::mask(msgs, 1);
+            return Ok(());
+        }
+        source.push(json!({"role":"user", "content":ask}));
+        let body = json!({"messages":source,"tools":tools,"cache_prompt":true,"id_slot":self.slot});
+        self.progress("Compacting context", 0, 0, 0.0);
+        let result = compact::summarize(self.port, body, compact::pins(old), limit, &self.cancel,
+            Duration::from_secs(self.s.gguf_stall_seconds.into()), |done, total, n| {
+                if total > 0 { self.progress("Reading for compaction", done, total, 0.0); }
+                else { self.progress(&format!("Saving progress · {n} summary tokens"), 0, 0, 0.0); }
+            });
+        if self.cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
+        let (summary, _) = match result {
+            Ok(result) => result,
+            Err(e) => {
+                // A formatting failure must not replace good history or trigger
+                // another summary request on every subsequent tool call.
+                turn::mask(msgs, 1);
+                if estimate(msgs) + 256 >= self.ctx_tokens { return Err(e); }
+                self.engine.log_line(&format!("[orbem] mid-task compaction skipped: {e}"));
+                self.progress("Summary unavailable, keeping history", 0, 0, 0.0);
+                return Ok(());
+            }
+        };
+        let prefix = format!("{}\n\n{}{summary}", base.trim_end(), compact::HEADER);
+        let mut next = vec![json!({"role":"system","content":prefix.trim_start()}), request.clone()];
+        next.extend_from_slice(&msgs[last_batch..]);
+        if estimate(&next) + 256 >= self.ctx_tokens { turn::mask(&mut next, 0); }
+        let after = estimate(&next);
+        if after >= before { return Ok(()); }
+        *msgs = next;
+        self.work.compactions += 1;
+        self.n_prompt = after as u64;
+        self.last_output = 0;
+        self.emit(json!({"ev":"mid-summary","id":self.gen_id,"text":summary}));
+        self.progress("Resuming after compaction", 0, 0, 0.0);
+        Ok(())
+    }
+
+    fn progress(&self, phase: &str, processed: u64, total: u64, speed: f64) {
+        let (budget, limit) = self.work.limits(self.s);
+        let _ = self.engine.app().emit("gen-progress", json!({
+            "gen_id": self.gen_id, "phase": phase, "processed": processed, "total": total,
+            "tokens": self.n_out, "speed": speed, "calls": self.calls.count,
+            "budget": budget, "limit": limit, "completed": self.work.completed,
+            "context": self.n_prompt + self.last_output, "window": self.ctx_tokens,
+            "continuations": self.work.continuations, "compactions": self.work.compactions
+        }));
     }
 
     /// One streamed completion. Text goes to `on_text` (the chat, or a helper's report).
@@ -729,10 +844,24 @@ impl Run<'_> {
         if est + 256 > self.ctx_tokens {
             return Err("the conversation and tool results no longer fit in the context window".into());
         }
-        let (temp, top_p) = sampling(self.s.temperature, self.thinking);
+        if let Some(reason) = &self.calls.stopped {
+            return Err(reason.clone());
+        }
+        let (tokens, limit) = self.work.limits(self.s);
+        let left = crate::turn::remaining(tokens, self.n_out, self.ctx_tokens, est);
+        let (work, finish) = crate::turn::pass_budget(self.s.gguf_reply_tokens, left, self.calls.count, limit);
+        if left == 0 || self.length_hit {
+            return Err("reply budget reached. Send a follow-up to continue".into());
+        }
+        if !think_to_chat && finish {
+            return Err("remaining tokens are reserved for the main reply".into());
+        }
+        self.closing |= finish;
+        let thinking = self.thinking && !self.closing;
+        let (temp, top_p) = sampling(self.s.temperature, thinking);
         let mut body = json!({
             "messages": msgs,
-            "max_tokens": self.ctx_tokens.saturating_sub(est + 64).max(256),
+            "max_tokens": if self.closing { left } else { work },
             "temperature": temp,
             "top_p": top_p,
             "top_k": 20,
@@ -741,36 +870,74 @@ impl Run<'_> {
             "id_slot": if think_to_chat { self.slot } else { 1 },
             "cache_prompt": true,
             "stream": true,
+            "return_progress": true, "timings_per_token": true,
             "stream_options": {"include_usage": true},
-            "chat_template_kwargs": {"enable_thinking": self.thinking},
+            "chat_template_kwargs": {"enable_thinking": thinking},
         });
         if !tools.is_empty() {
             body["tools"] = json!(tools);
+            if self.closing {
+                body["tool_choice"] = json!("none");
+                body["messages"].as_array_mut().unwrap().push(json!({"role":"user",
+                    "content":"Finish now without calling tools. Give a concise update on completed changes, checks and remaining work. Only claim actions confirmed by tool results."}));
+            }
         }
-        let url = format!("http://127.0.0.1:{}/v1/chat/completions", self.port);
-        let resp = ureq::post(&url).header("Content-Type", "application/json").send(body.to_string())
-            .map_err(|e| format!("llama.cpp request failed: {e}"))?;
-        let mut step = Step { text: String::new(), calls: vec![] };
+        let mut step = Step { text: String::new(), calls: vec![], interrupted: false };
+        let mut truncated = false;
         let mut calls: Vec<(String, String, String)> = vec![];
-        for line in BufReader::new(resp.into_body().into_reader()).lines() {
-            if self.cancel.load(Ordering::SeqCst) {
-                break;
+        let cancel = self.cancel.clone();
+        let stall = Duration::from_secs(self.s.gguf_stall_seconds.into());
+        let base = self.n_out;
+        let mut last_report = Instant::now();
+        let mut phase = "Reading prompt";
+        let mut counted = false;
+        self.progress(phase, 0, 0, 0.0);
+        tauri::async_runtime::block_on(crate::inference::receive(self.port, body.to_string(), &cancel, stall, |v| {
+            let timing = &v["timings"];
+            let prompt = &v["prompt_progress"];
+            let usage = &v["usage"];
+            if think_to_chat {
+                self.n_prompt = usage["prompt_tokens"].as_u64().or_else(|| prompt["total"].as_u64()).unwrap_or(self.n_prompt);
             }
-            let Ok(line) = line else { break };
-            let Some(data) = line.strip_prefix("data: ") else { continue };
-            if data.trim() == "[DONE]" {
-                break;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
-            if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
-                self.n_out += u["completion_tokens"].as_u64().unwrap_or(0);
-                self.n_prompt = u["prompt_tokens"].as_u64().unwrap_or(self.n_prompt);
+            if let Some(n) = usage["completion_tokens"].as_u64().or_else(|| timing["predicted_n"].as_u64()) {
+                self.n_out = base + n;
+                if think_to_chat {
+                    self.last_output = n;
+                }
+                counted |= usage["completion_tokens"].is_u64();
             }
             let ch = &v["choices"][0];
             if ch["finish_reason"].as_str() == Some("length") {
-                self.length_hit = true;
+                truncated = true;
             }
             let d = &ch["delta"];
+            let next = if !prompt.is_null() { "Reading prompt" }
+                else if d["tool_calls"].is_array() { "Preparing tool call" }
+                else if !think_to_chat { "Running helper" }
+                else if d["reasoning_content"].is_string() { "Thinking" }
+                else if self.closing { "Wrapping up" }
+                else if d["content"].is_string() { "Writing reply" }
+                else { phase };
+            if next != phase || last_report.elapsed() >= Duration::from_millis(350) || !prompt.is_null() {
+                phase = next;
+                last_report = Instant::now();
+                let preparing;
+                let label = if phase == "Preparing tool call" {
+                    if let Some((_, name, args)) = calls.last().filter(|(_, name, _)| !name.is_empty()) {
+                        let action = match name.as_str() {
+                            "write_file" => "file write",
+                            "edit_file" => "file edit",
+                            "run_command" => "command",
+                            "read_file" => "file read",
+                            _ => name.as_str(),
+                        };
+                        preparing = format!("Preparing {action} ({} bytes)", args.len());
+                        preparing.as_str()
+                    } else { phase }
+                } else { phase };
+                self.progress(label, prompt["processed"].as_u64().unwrap_or(0) + prompt["cache"].as_u64().unwrap_or(0),
+                    prompt["total"].as_u64().unwrap_or(0), timing["predicted_per_second"].as_f64().unwrap_or(0.0));
+            }
             if let Some(t) = d["reasoning_content"].as_str().filter(|t| !t.is_empty()) {
                 self.first.get_or_insert(self.t0.elapsed().as_secs_f64());
                 if think_to_chat {
@@ -783,8 +950,12 @@ impl Run<'_> {
                 on_text(self, t);
             }
             if let Some(tc) = d["tool_calls"].as_array() {
+                self.first.get_or_insert(self.t0.elapsed().as_secs_f64());
                 for c in tc {
                     let i = c["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+                    if i >= limit as usize {
+                        return Err("too many tool calls in a single step".into());
+                    }
                     while calls.len() <= i {
                         calls.push((String::new(), String::new(), String::new()));
                     }
@@ -799,17 +970,60 @@ impl Run<'_> {
                     }
                 }
             }
+            Ok(())
+        }))?;
+        // Never run partial arguments, including an apparently complete call
+        // followed by a truncated second call or an interrupted usage frame.
+        if !counted {
+            return Err("the server did not report token usage. Stopped before executing tools".into());
+        }
+        if truncated {
+            if !think_to_chat {
+                return Err("helper output was cut short. No calls from its last step ran".into());
+            }
+            if !self.closing && self.calls.count > 0 && self.n_out < tokens as u64 {
+                // Never execute a partial call. A fresh round is allowed only
+                // after successful work, so this cannot retry the same cut endlessly.
+                step.interrupted = true;
+                let previous = self.work.continuations;
+                if !calls.is_empty() { self.extend_if_needed(0); }
+                self.closing = self.work.continuations == previous;
+                return Ok(step);
+            }
+            self.length_hit = true;
+            return Err(if calls.is_empty() {
+                "reply reached its output limit. Send a follow-up to continue".into()
+            } else {
+                "output limit reached during a tool call. No calls ran in this last step".into()
+            });
+        }
+        if self.closing && !calls.is_empty() {
+            return Err("the model requested a tool during the final answer. No further calls ran".into());
         }
         for (n, mut c) in calls.into_iter().enumerate() {
-            if c.1.is_empty() {
-                continue;
+            if c.1.is_empty() || !serde_json::from_str::<Value>(&c.2).is_ok_and(|v| v.is_object()) {
+                return Err("the model returned an invalid tool call. No tools ran in this step".into());
             }
             if c.0.is_empty() {
                 c.0 = format!("call_{}_{n}", uuid::Uuid::new_v4().simple());
             }
             step.calls.push(c);
         }
+        if step.calls.is_empty() && step.text.trim().is_empty() {
+            return Err("the model finished without a reply or tool call".into());
+        }
         Ok(step)
+    }
+
+    fn guarded_call(&mut self, id: &str, name: &str, args: &str, parent: Option<&str>) -> Result<String, String> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let input = serde_json::from_str(args).map_err(|_| "invalid tool arguments")?;
+        self.extend_if_needed(1);
+        self.calls.admit(name, &input, self.work.limits(self.s).1)?;
+        self.progress("Running tool", 0, 0, 0.0);
+        Ok(self.call_tool(id, name, args, parent))
     }
 
     /// Check the permission, ask if needed, run the tool. Returns the text sent back to the model.
@@ -956,11 +1170,12 @@ impl Run<'_> {
             let pid = parent_id.to_string();
             let mut last = Instant::now();
             let mut live = String::new();
+            crate::turn::mask(&mut msgs, 4);
             let step = self.stream(&msgs, &tools, &mut |run, t| {
                 live.push_str(t);
                 if last.elapsed() > Duration::from_millis(400) {
                     last = Instant::now();
-                    run.tool_event(json!({"id": pid, "progress": live.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect::<String>()}));
+                    run.emit(json!({"ev":"tool", "id":run.gen_id, "call":{"id": pid, "progress": live.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect::<String>()}}));
                 }
             }, false);
             let step = match step {
@@ -973,7 +1188,10 @@ impl Run<'_> {
             }
             push_step(&mut msgs, &step);
             for (id, name, args) in &step.calls {
-                let r = self.call_tool(id, name, args, Some(parent_id));
+                let r = match self.guarded_call(id, name, args, Some(parent_id)) {
+                    Ok(result) => result,
+                    Err(reason) => return reason,
+                };
                 msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
             }
         }
@@ -1099,6 +1317,7 @@ fn push_shots(msgs: &mut Vec<Value>, shots: Vec<String>) {
 }
 
 pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(), String> {
+    let request = msgs.iter().rev().find(|m| m["role"] == "user").cloned();
     let tools = prepare(&run.ctx, &mut msgs, kind);
     let mut used_tools = false;
     let mut pushed_back = 0;
@@ -1107,14 +1326,34 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             return Ok(());
         }
         let gid = run.gen_id.to_string();
+        // Batch older tool replacements so sequential calls reuse the prompt
+        // cache rather than changing its prefix on every step.
+        if run.calls.count > 0 && run.calls.count % 8 == 0 {
+            crate::turn::mask(&mut msgs, 4);
+        }
+        run.extend_if_needed(0);
+        if let Some(request) = &request {
+            run.compact_active(&mut msgs, request, &tools)?;
+        }
         let step = run.stream(&msgs, &tools, &mut |r, t| r.emit(json!({"ev": "token", "id": gid, "text": t})), true)?;
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
+        if step.interrupted {
+            if !step.text.is_empty() {
+                msgs.push(json!({"role":"assistant", "content":step.text}));
+                run.emit(json!({"ev":"token", "id":gid, "text":"\n\n"}));
+            }
+            if !run.closing {
+                msgs.push(json!({"role":"user","content":"The last model step was cut off before any calls in that step ran. Continue from confirmed results. Use smaller, targeted edits and verify the current state before changing files."}));
+            }
+            continue;
+        }
         if step.calls.is_empty() {
             // an agent that answers with instructions for the user instead of doing the work: push back (twice at most)
             let works = kind == Tools::Code || (kind == Tools::Chat && run.ctx.pc.is_some());
-            if works && run.ctx.mode != "plan" && pushed_back < 2 && hands_work_back(&step.text, used_tools) {
+            if works && !run.closing && run.ctx.mode != "plan" && run.calls.count < run.work.limits(run.s).1
+                && pushed_back < 2 && hands_work_back(&step.text, used_tools) {
                 pushed_back += 1;
                 run.emit(json!({"ev": "token", "id": run.gen_id, "text": "\n\n_(Orbem: doing the work instead of handing it over…)_\n\n"}));
                 msgs.push(json!({"role": "assistant", "content": step.text}));
@@ -1124,9 +1363,10 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             return Ok(());
         }
         used_tools = true;
+        run.extend_if_needed(step.calls.len());
         push_step(&mut msgs, &step);
         for (id, name, args) in &step.calls {
-            let r = run.call_tool(id, name, args, None);
+            let r = run.guarded_call(id, name, args, None)?;
             msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
         }
         push_shots(&mut msgs, std::mem::take(&mut run.shots));
@@ -1246,8 +1486,10 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let out = run_command(&d, "Write-Output hello; Get-ChildItem src | Select-Object -ExpandProperty Name", Duration::from_secs(30), &cancel);
         assert!(out.starts_with("exit code 0") && out.contains("hello") && out.contains("a.py"), "{out}");
+        let started = Instant::now();
         let slow = run_command(&d, "Start-Sleep 30", Duration::from_secs(2), &cancel);
         assert!(slow.contains("timed out"), "{slow}");
+        assert!(started.elapsed() < Duration::from_secs(15), "timeout must interrupt the sleeping process");
         let _ = std::fs::remove_dir_all(&d);
     }
 

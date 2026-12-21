@@ -835,12 +835,13 @@ function contextUsed() {
   const last = [...state.msgs].reverse().find((m) => isSummary(m) || (m.role === "assistant" && m.meta && m.meta.prompt_tokens != null));
   if (!last) return 0;
   if (isSummary(last)) return last.meta.context_after || 0;
-  return last.meta.prompt_tokens + (last.meta.tokens || 0);
+  // The last prompt already includes previous steps. Helper tokens never enter this slot.
+  return last.meta.prompt_tokens + (last.meta.last_output ?? last.meta.tokens ?? 0);
 }
 
 // ---- /compact and /autocompact: summarize a long chat so it keeps fitting in the context window
 const isSummary = (m) => m && m.role === "system" && m.meta && m.meta.compact;
-const AUTO_COMPACT_AT = 0.75;   // share of the context window that triggers auto-compact before a message
+const compactPercent = () => state.settings.compact_percent ?? 60;
 // ---- /image: SDXL-Turbo pictures (Qwen is paused meanwhile when the GPU has no room)
 async function renderImages(body, paths) {
   const grid = document.createElement("div");
@@ -928,7 +929,7 @@ const BUILTIN_COMMANDS = () => [
   { slash: "compact", kind: "built-in", argument_hint: "[what to focus on]", description: "Summarize this chat so far to free up the context window; the work continues from the summary" },
   { slash: "image", kind: "built-in", argument_hint: "<description> [x2-x4]", description: "Make a picture with SDXL-Turbo on your GPU (the chat model pauses meanwhile if memory is tight)" },
   { slash: "research", kind: "built-in", argument_hint: "<question>", description: "Deep Research: plan, search and read many sources with helpers, then write a cited report (takes several minutes)" },
-  { slash: "autocompact", kind: "built-in", argument_hint: "[on|off]", description: `Compact automatically when a chat is ${Math.round(AUTO_COMPACT_AT * 100)}% full (now ${state.settings.auto_compact === false ? "off" : "on"})` },
+  { slash: "autocompact", kind: "built-in", argument_hint: "[on|off]", description: `Compact automatically when a chat is ${compactPercent()}% full (now ${state.settings.auto_compact === false ? "off" : "on"})` },
 ];
 async function compactNow(focus, auto) {
   if (!state.current || !state.msgs.length) { showNote("Open a chat with some messages to compact it.", true); return false; }
@@ -941,23 +942,48 @@ async function compactNow(focus, auto) {
   showSkeleton($(".cm-sk", card), { lines: 2 });
   ui.messages.scrollTop = ui.messages.scrollHeight;
   const conv = state.current;
+  const status = document.createElement("div");
+  status.className = "gen-progress";
+  status.textContent = "Preparing context…";
+  const cancel = document.createElement("button");
+  cancel.className = "ghost sm";
+  cancel.textContent = "Stop compaction";
+  let stopped = false;
+  cancel.onclick = async () => {
+    stopped = true;
+    cancel.disabled = true;
+    status.textContent = "Stopping…";
+    try { await invoke("stop_generation"); } catch (err) { showNote(errText(err), true); }
+  };
+  const controls = document.createElement("div");
+  controls.className = "compact-controls";
+  controls.append(status, cancel);
+  card.appendChild(controls);
+  let unlisten;
   try {
+    unlisten = await listen("compact-progress", ({ payload: p }) => {
+      if (p.conversation_id !== conv || stopped) return;
+      status.textContent = p.total ? `Reading prompt · ${Math.min(100, Math.floor(p.processed / p.total * 100))}%`
+        : `Writing summary · ${(p.tokens || 0).toLocaleString()} tokens`;
+    });
+    if (stopped) { stopSkeleton($(".cm-sk", card)); card.remove(); return null; }
     const m = await invoke("compact_conversation", { conversationId: conv, focus: focus || null, auto: !!auto });
     stopSkeleton($(".cm-sk", card));
     if (state.current === conv) { state.msgs.push(m); card.replaceWith(await summaryEl(m)); renderCtxMeter(); }
     else card.remove();
-    return true;
+    return stopped ? null : true;
   } catch (err) {
     stopSkeleton($(".cm-sk", card)); card.remove();
-    showNote(`Could not compact: ${errText(err)}`, true);
-    return false;
-  } finally { state.compacting = false; updateComposer(); }
+    if (stopped) showNote("Compaction stopped. Your conversation is unchanged.");
+    else showNote(`Could not compact: ${errText(err)}`, true);
+    return stopped ? null : false;
+  } finally { unlisten?.(); state.compacting = false; updateComposer(); }
 }
 async function setAutoCompact(arg) {
   const a = (arg || "").trim().toLowerCase();
   const on = a === "on" ? true : a === "off" ? false : state.settings.auto_compact === false;
   await saveSettings({ auto_compact: on });
-  showNote(on ? `Auto-compact is on: when a chat fills ${Math.round(AUTO_COMPACT_AT * 100)}% of its context window, Orbem summarizes it before your next message.`
+  showNote(on ? `Auto-compact is on. Orbem summarizes the chat at ${compactPercent()}% before your next message.`
               : "Auto-compact is off. Use /compact when a chat gets long; otherwise the oldest messages are left out once it's full.");
 }
 // the context window in use: a GGUF model's own size, else Granite's setting
@@ -980,22 +1006,22 @@ function renderCtxMeter() {
   const ring = $("#usage-ring");
   if (ring) { ring.style.setProperty("--p", pct); $("#usage-btn").title = `Usage · this chat uses ${pct}% of its context window`; }
   el.title = used
-    ? `Context window: ${used.toLocaleString()} of ${total.toLocaleString()} tokens used after the last reply (${pct}%). ${state.settings.auto_compact === false ? "When it's full, the oldest messages are left out. Type /compact to summarize it." : `At ${Math.round(AUTO_COMPACT_AT * 100)}% it is compacted (summarized) automatically; type /compact to do it now.`}`
+    ? `${used.toLocaleString()} of ${total.toLocaleString()} context tokens used (${pct}%). ${state.settings.auto_compact === false ? "When full, the oldest messages are left out." : `Orbem summarizes automatically at ${compactPercent()}%.`} Type /compact to summarize now.`
     : `Context window: ${total.toLocaleString()} tokens. Click to change.`;
 }
 function ctxMenu(anchor) {
   const st = state.settings, cur = currentModel();
   if (st.model_choice === "gguf" && cur && cur.ctx_max) {
-    // llama.cpp models: sizes up to what this model supports; a reply can use whatever the prompt leaves free
+    // The reply budget is separate from the context window.
     const sizes = [32768, 65536, 131072, 262144, 524288, 1048576].filter((v) => v <= cur.ctx_max);
     const now = ctxNow();
     return showMenu(anchor, [
       { header: `${cur.label} context window` },
       ...sizes.map((v) => ({
         icon: "brain", label: `${fmtK(v)} tokens`, checked: now === v,
-        aside: v === cur.ctx_default ? "default" : v > cur.ctx_trained ? "stretched" : "",
+        aside: v === 65536 ? "everyday" : v > cur.ctx_trained ? "stretched" : v >= 524288 ? "long chats" : "",
         tip: v > cur.ctx_trained ? `Past the ${fmtK(cur.ctx_trained)} the model was trained on: YaRN stretching, slightly weaker on short prompts.`
-          : "Replies can use all of the window your conversation leaves free. Bigger windows take more memory and reloading the model.",
+          : "Changing the window reloads the model. Larger windows use more memory. Set the reply budget in Model & effort.",
         act: () => saveSettings({ gguf_ctx_by_model: { ...(st.gguf_ctx_by_model || {}), [fileName(cur.path)]: v } }).then((r) => r && r.reloaded && showNote(`Reloading ${cur.label} with a ${fmtK(v)} context…`)),
       })),
     ]);
@@ -1079,6 +1105,9 @@ function metaText(m) {
   let tag = "";
   if (meta.reason === "cancelled") tag = '<span class="tag stopped">stopped</span>';
   if (meta.reason === "length") tag = '<span class="tag stopped">hit max output</span>';
+  if (meta.reason === "budget") tag = '<span class="tag stopped">wrapped up at limit</span>';
+  if (meta.compactions) bits.push(`${meta.compactions} compaction${meta.compactions === 1 ? "" : "s"}`);
+  if (meta.continuations) bits.push(`${meta.continuations} automatic continuation${meta.continuations === 1 ? "" : "s"}`);
   if (meta.reason === "error") tag = `<span class="tag error" title="${esc(meta.error || "")}">error</span>`;
   return tag + `<span class="meta">${esc(bits.join(" · "))}</span>`;
 }
@@ -1153,15 +1182,42 @@ function toolCard(t, all) {
       <button class="primary sm" data-allow="${esc(t.id)}">Allow</button><button class="ghost sm" data-deny="${esc(t.id)}">Deny</button></div>` : ""}</div>`;
 }
 // tools sit at UTF-16 offsets into the reply text (JavaScript strings are UTF-16 too)
-async function renderAgentBody(body, text, tools) {
+async function renderAgentBody(body, text, tools, live = null) {
+  // Completed cards and prose stay in place during text streaming. Rebuild
+  // only on a tool event or when the chat was reopened on a new DOM node.
+  const revision = live?.revision || 0;
+  if (live?.tail?.parentNode === body && live.rendered === revision) {
+    const tail = live.tail;
+    tail.innerHTML = await invoke("render_markdown", { text: text.slice(live.tailOffset) });
+    return tail;
+  }
   const top = tools.filter((t) => !t.parent);
   const parts = [];
+  const markdown = async (part) => {
+    if (!live) return invoke("render_markdown", { text: part });
+    live.prose ||= new Map();
+    if (!live.prose.has(part)) live.prose.set(part, await invoke("render_markdown", { text: part }));
+    return live.prose.get(part);
+  };
   let pos = 0;
   for (const t of top) {
     const off = Math.min(Math.max(t.offset || 0, pos), text.length);
-    if (off > pos) parts.push(await invoke("render_markdown", { text: text.slice(pos, off) }));
+    if (off > pos) parts.push(await markdown(text.slice(pos, off)));
     parts.push(toolCard(t, tools));
     pos = off;
+  }
+  if (live) {
+    const open = [...body.querySelectorAll(".tool-card > details[open]")].map(d => d.parentNode.dataset.call);
+    body.innerHTML = parts.join("");
+    for (const card of body.querySelectorAll(".tool-card")) {
+      if (open.includes(card.dataset.call)) $("details", card).open = true;
+    }
+    live.rendered = revision;
+    live.tailOffset = pos;
+    live.tail = document.createElement("div");
+    body.appendChild(live.tail);
+    if (pos < text.length) live.tail.innerHTML = await invoke("render_markdown", { text: text.slice(pos) });
+    return live.tail;
   }
   if (pos < text.length) parts.push(await invoke("render_markdown", { text: text.slice(pos) }));
   body.innerHTML = parts.join("");
@@ -1225,6 +1281,7 @@ function renderAssistantActions(el) {
     <button class="act${fb === -1 ? " on" : ""}" data-a="down" title="Bad response">${icon("thumbDown")}</button>
     <button class="act${state.speakingId === m.id ? " on" : ""}" data-a="speak" title="Read aloud">${icon("speaker")}</button>
     <button class="act regen-act" data-a="regen" title="Regenerate">${icon("regen")}</button>
+    ${["length", "budget"].includes(m.meta?.reason) && !m.meta?.undone ? '<button class="act continue-act" data-a="continue" title="Keep completed work and resume in a new turn">Continue</button>' : ""}
     ${m.meta && m.meta.checkpoint ? (m.meta.undone
       ? `<span class="undo-done" title="This reply's file changes were undone">${icon("regen")} Changes undone</span>`
       : `<button class="act undo-act" data-a="undo" title="Undo this reply's file changes">${icon("regen")}<span>Undo changes</span></button>`) : ""}
@@ -1278,6 +1335,16 @@ ui.messages.addEventListener("click", async (e) => {
     case "copy": return copyText(m.content, btn);
     case "edit": return startEdit(el);
     case "regen": return regenerate();
+    case "continue": {
+      if (state.stream || state.compacting || state.msgs.at(-1)?.id !== m.id) return;
+      if (ui.input.value.trim() || state.attachments.length || state.items.length) {
+        showNote("Send or clear your draft before continuing.", true);
+        return;
+      }
+      ui.input.value = "Continue the unfinished task from the last confirmed result. Check the current state before making changes. Avoid repeating completed work.";
+      autosize();
+      return send();
+    }
     case "undo": return undoReply(el, m);
     case "up": case "down": {
       const v = btn.dataset.a === "up" ? 1 : -1;
@@ -1465,6 +1532,63 @@ function insertAtCursor(text, caretOffset) {
   el.focus(); el.setSelectionRange(pos, pos); autosize();
 }
 function autosize() { ui.input.style.height = "auto"; ui.input.style.height = Math.min(ui.input.scrollHeight, 260) + "px"; }
+
+// ---------------------------------------------------------------- quote selected text from a message
+const selQuote = $("#sel-quote");
+let pendingQuote = "";
+function selectionInMessages() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const text = sel.toString().trim();
+  if (!text) return null;
+  const node = sel.anchorNode;
+  const host = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+  if (!host || !host.closest || !host.closest("#messages")) return null;   // only within a message
+  return { text, rect: sel.getRangeAt(0).getBoundingClientRect() };
+}
+function showSelQuote() {
+  const s = selectionInMessages();
+  if (!s || !s.rect.width) { hideSelQuote(); return; }
+  pendingQuote = s.text;
+  selQuote.hidden = false;
+  const x = Math.min(Math.max(s.rect.left + s.rect.width / 2, 100), window.innerWidth - 100);
+  selQuote.style.left = x + "px";
+  selQuote.style.top = Math.max(s.rect.top - 6, 46) + "px";
+}
+function hideSelQuote() { selQuote.hidden = true; pendingQuote = ""; }
+function toBlockquote(t) { return t.replace(/\s+$/, "").split("\n").map((l) => "> " + l).join("\n"); }
+ui.messages.addEventListener("mouseup", () => setTimeout(showSelQuote, 0));
+ui.messages.addEventListener("keyup", (e) => { if (e.shiftKey) setTimeout(showSelQuote, 0); });
+document.addEventListener("selectionchange", () => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) hideSelQuote();
+});
+document.addEventListener("scroll", hideSelQuote, true);
+window.addEventListener("resize", hideSelQuote);
+selQuote.addEventListener("mousedown", (e) => e.preventDefault());   // don't drop the selection
+selQuote.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sel]");
+  const text = pendingQuote;
+  if (!b || !text) return;
+  if (b.dataset.sel === "copy") {
+    navigator.clipboard.writeText(text).then(() => showNote("Copied."), () => {});
+    hideSelQuote(); return;
+  }
+  if (b.dataset.sel === "add") {
+    if (state.attachments.length >= 10) { showNote("At most 10 files per message.", true); return; }
+    state.attachments.push({ name: "Quoted text", text });
+    renderAttachments(); showNote("Quote added to your next message."); ui.input.focus();
+    hideSelQuote(); return;
+  }
+  // quote: drop it into the composer as a Markdown blockquote
+  if (document.activeElement !== ui.input) ui.input.setSelectionRange(ui.input.value.length, ui.input.value.length);
+  let q = toBlockquote(text) + "\n\n";
+  const before = ui.input.value.slice(0, ui.input.selectionStart);
+  if (before && !before.endsWith("\n")) q = "\n" + q;
+  insertAtCursor(q);
+  window.getSelection()?.removeAllRanges();
+  hideSelQuote();
+});
 // ---- slash menu: /plugin:command, /plugin:skill, /plugin:agent
 const slashMenu = $("#slash-menu");
 let slashSel = 0, slashMatches = [];
@@ -1556,8 +1680,11 @@ async function send() {
   if (research && !(research[1] || "").trim()) { showNote("Type your question after /research, for example: /research best budget 4K monitors in 2026", true); return; }
   if (state.status.state !== "ready") { showNote(statusSentence(), true); return; }
   if (state.current && state.settings.auto_compact !== false && state.settings.model_choice === "gguf"
-      && contextUsed() >= AUTO_COMPACT_AT * ctxNow()) {
-    await compactNow("", true);   // if it fails, the message is still sent (the oldest turns are left out instead)
+      && contextUsed() >= compactPercent() / 100 * ctxNow()) {
+    const chat = state.current;
+    // Stop leaves the message in the composer. On summary failure keep the
+    // normal history-fitting fallback so a bad summary cannot block a chat.
+    if ((await compactNow("", true)) === null || state.current !== chat) return;
   }
   try {
     if (!state.current) {
@@ -1585,14 +1712,66 @@ async function send() {
     state.msgs.push(r.user_message);
     setHome(false);
     { const ue = userEl(r.user_message); ue.classList.add("msg-enter"); ui.messages.appendChild(ue); }
-    await loadConvs();
-    renderTopbar();
     if (r.gen_id) startStream(r.gen_id, convId);
     else { ui.messages.insertAdjacentHTML("beforeend", `<div class="inline-error">⚠ ${esc(r.error)}</div>`); markLast(); }
+    await loadConvs();
+    renderTopbar();
     ui.messages.scrollTop = ui.messages.scrollHeight;
   } catch (err) { showNote(errText(err), true); }
 }
 
+function progressLabel(p) {
+  const parts = [];
+  if (p?.total) parts.push(`${Math.min(100, Math.floor(100 * p.processed / p.total))}% of ${p.total.toLocaleString()} prompt tokens`);
+  if (p?.budget) parts.push(`${p.tokens.toLocaleString()} / ${p.budget.toLocaleString()} output tokens`);
+  if (p?.speed > 0 && p.speed < 10000) parts.push(`${p.speed.toFixed(1)} tok/s`);
+  if (p?.calls) parts.push(`${p.calls} / ${p.limit} tools`);
+  return parts.join(" · ");
+}
+
+function toolStatus(t) {
+  if (!t) return "";
+  const action = { read_file: "Reading", edit_file: "Editing", write_file: "Writing",
+    run_command: "Running command", search_files: "Searching files", web_search: "Searching the web",
+    list_files: "Listing files", read_page: "Reading page", spawn_subagent: "Running helper" };
+  const target = ["read_file", "edit_file", "write_file", "list_files", "search_files", "read_page"].includes(t.name)
+    ? String(toolSummary(t) || "").slice(0, 96) : "";
+  const verb = t.status === "running" ? (action[t.name] || t.name.replaceAll("_", " "))
+    : t.status === "denied" ? "Skipped" : t.status === "error" ? "Failed" : TOOL_LABEL[t.name]?.[0] || t.name;
+  return [verb, target].filter(Boolean).join(" ");
+}
+
+function updateProgress(s) {
+  if (!s.el || !s.started) return;
+  let line = $(".gen-progress", s.el);
+  if (!line) {
+    line = document.createElement("div");
+    line.className = "gen-progress task-progress";
+    line.innerHTML = '<div class="task-phase"><strong></strong><span></span></div><div class="task-detail"></div><div class="task-stats"></div><div class="context-track" hidden><i></i></div><div class="task-context"></div>';
+    $(".msg-actions", s.el).before(line);
+  }
+  const p = s.progress || {};
+  const elapsed = Math.floor((performance.now() - s.started) / 1000);
+  const tool = s.tools.at(-1);
+  const running = tool?.status === "running" && p.phase === "Running tool";
+  $(".task-phase strong", line).textContent = running ? toolStatus(tool) : (p.phase || "Preparing context");
+  $(".task-phase span", line).textContent = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
+  const info = [];
+  if (tool && !running && tool.status !== "waiting") info.push(`Last step · ${toolStatus(tool)}`);
+  if (p.continuations) info.push(`Round ${p.continuations + 1}`);
+  if (p.compactions) info.push(`Compacted ${p.compactions}×`);
+  if (s.notice && performance.now() < s.noticeUntil) info.push(s.notice);
+  $(".task-detail", line).textContent = info.join(" · ");
+  $(".task-stats", line).textContent = progressLabel(p);
+  const track = $(".context-track", line);
+  track.hidden = !p.window;
+  const pct = Math.min(100, 100 * (p.context || 0) / (p.window || 1));
+  $("i", track).style.width = `${pct}%`;
+  $(".task-context", line).textContent = p.window ? `Context ${(p.context || 0).toLocaleString()} / ${fmtK(p.window)} tokens · ${pct.toFixed(1)}%${p.completed ? ` · ${p.completed} successful calls` : ""}` : "";
+}
+
+// A short response or an immediate server error can beat the command's return.
+let earlyFinish = null;
 function startStream(genId, convId) {
   const hint = [...state.msgs].reverse().find((m) => m.role === "user")?.content || "";
   state.stream = { genId, convId, text: "", think: "", el: null, rendering: false, dirty: false, hint, hasSite: false, tools: [] };
@@ -1608,7 +1787,15 @@ function startStream(genId, convId) {
     state.stream.el.classList.add("msg-enter");
     ui.messages.appendChild(state.stream.el);
   }
+  if (state.settings.model_choice === "gguf") {
+    const stream = state.stream;
+    stream.started = performance.now();
+    stream.clock = setInterval(() => updateProgress(stream), 1000);
+    updateProgress(stream);
+  }
   markLast(); updateComposer(); renderSidebar();
+  if (earlyFinish?.genId === genId) earlyFinish.complete();
+  earlyFinish = null;
   ui.messages.scrollTop = ui.messages.scrollHeight;
 }
 
@@ -1733,8 +1920,9 @@ async function renderStream(force) {
     const stick = nearBottom();
     const body = $(".body", s.el);
     s.live ||= { births: [], spans: [] };
+    let active = body;
     if (s.tools && s.tools.length) {
-      await renderAgentBody(body, s.text, s.tools);
+      active = await renderAgentBody(body, s.text, s.tools, s);
       if (state.stream !== s || !s.el) break;
     } else if (s.text) {
       const html = await invoke("render_markdown", { text: s.text });
@@ -1743,7 +1931,7 @@ async function renderStream(force) {
     } else {
       body.innerHTML = "";
     }
-    liveDecorate(body, s.live, !(s.think && !s.text));   // while it only thinks, the ghost sits in the thinking
+    liveDecorate(active, s.live, !(s.think && !s.text));
     if (stick) ui.messages.scrollTop = ui.messages.scrollHeight;
     await new Promise((r) => setTimeout(r, 40));
   } while (s.dirty);
@@ -1982,19 +2170,35 @@ async function renderSettingsSection() {
         `<textarea class="input" id="ci" maxlength="4000" placeholder="I mostly write Rust and Python. Prefer idiomatic code with error handling.">${esc(s.custom_instructions)}</textarea>
          <div class="row" style="justify-content:space-between;margin-top:6px"><small class="muted" id="ci-count"></small><span class="row"><span class="saved" id="ci-saved"></span><button class="primary" id="ci-save">Save</button></span></div>`, true);
   } else if (sec === "model") {
-    html = head("Model", "Your model runs on this PC through the project's Python environment (PyTorch + CUDA). Nothing is downloaded or sent anywhere.") +
+    html = head("Model", "Your model runs on this PC. Save changes below to apply the new limits.") +
       `<div id="model-status-table"></div>` +
       srow("Engine", "Pick a model from the model menu under the message box. Granite runs fully on the GPU and is the one you train; GGUF models run on llama.cpp; diffusion models refine the whole answer at once.",
         seg("model_choice", s.model_choice || "granite", [["granite", "Granite"], ["gguf", "GGUF (llama.cpp)"], ["diffusion", "Diffusion"]])) +
       srow("GGUF file", "The .gguf model llama.cpp runs", `<input class="input" data-path="gguf_path" value="${esc(s.gguf_path || "")}">`, true) +
       srow("Diffusion model folder", "Dream 7B or DiffuCoder 7B (downloaded snapshot folder)", `<input class="input" data-path="diffusion_path" value="${esc(s.diffusion_path || "")}">`, true) +
-      srow("GGUF context size", "Set per model with the context meter (the ring next to the message box). Qwen3.6 defaults to 512K, Gemma 4 and Qwen3.8 to 256K. Replies from these models have no fixed length limit: they can use whatever the window leaves free.", "") +
+      srow("GGUF context window", "Click the ring by the message box to change it. Use 64K for everyday work or up to 1M on supported models. Larger windows leave less GPU memory for the model.", "") +
+      srow("Code tokens per round", "Shared by the model and its helpers. After tool work, up to 1,024 tokens are reserved for a closing answer.",
+        `<input aria-label="Code tokens per round" class="input" style="width:110px" type="number" min="256" max="131072" data-num="gguf_code_tokens" value="${s.gguf_code_tokens}">`) +
+      srow("Code tool calls per round", "A third identical call within the recent tool history still stops the loop.",
+        `<input aria-label="Code tool calls per round" class="input" style="width:110px" type="number" min="1" max="256" data-num="gguf_code_tool_limit" value="${s.gguf_code_tool_limit}">`) +
+      srow("Automatic Code continuations", "Allow 0–4 extra rounds when tools make progress. Each round adds the budgets above. Set 0 to keep a single round.",
+        `<input aria-label="Automatic Code continuations" class="input" style="width:110px" type="number" min="0" max="4" data-num="gguf_code_continuations" value="${s.gguf_code_continuations}">`) +
+      srow("GGUF Chat tokens per reply", "Shared across the answer, thinking, tool instructions and helpers.",
+        `<input aria-label="GGUF tokens per reply" class="input" style="width:110px" type="number" min="256" max="131072" data-num="gguf_reply_tokens" value="${s.gguf_reply_tokens}">`) +
+      srow("Chat tool calls per reply", "Includes helpers. Orbem also blocks a third identical call within a short sequence.",
+        `<input aria-label="Tool calls per reply" class="input" style="width:110px" type="number" min="1" max="256" data-num="gguf_tool_limit" value="${s.gguf_tool_limit}">`) +
+      srow("Model stall timeout (seconds)", "Stops a silent GGUF stream. Prompt processing and generated tokens reset the timer. Tool approvals can wait.",
+        `<input aria-label="Model stall timeout in seconds" class="input" style="width:110px" type="number" min="15" max="900" data-num="gguf_stall_seconds" value="${s.gguf_stall_seconds}">`) +
+      srow("Auto-compact at (%)", "With /autocompact on, Orbem can summarize between tool steps and before the next message. It keeps your current request.",
+        `<input aria-label="Auto-compact percentage" class="input" style="width:110px" type="number" min="25" max="95" data-num="compact_percent" value="${s.compact_percent}">`) +
+      srow("GGUF GPU headroom (MiB)", "Memory llama.cpp aims to leave free when fitting model layers. Increase if other apps need more VRAM. Changing this reloads the model.",
+        `<input aria-label="GGUF GPU headroom in MiB" class="input" style="width:110px" type="number" min="512" max="8192" data-num="gguf_gpu_margin_mib" value="${s.gguf_gpu_margin_mib}">`) +
       srow("Use my trained adapter", `${esc(adapterName(s))} on top of Granite-4.2-8B. Off = the base model (about 2× faster).`, sw("use_adapter", s.use_adapter)) +
       srow("Effort", "Low = quick, short. Medium = as trained. High/Max = Granite's thinking mode, longer answers, slower. Saved immediately.",
         seg("effort", s.effort || "medium", EFFORTS.map(([v, l]) => [v, l]))) +
       srow("Temperature", "0 = deterministic (same answer every time). Higher = more varied.", `<input class="input" style="width:110px" type="number" min="0" max="2" step="any" data-num="temperature" value="${s.temperature}">`) +
-      srow("Max output tokens", "Longest reply the model may write", `<input class="input" style="width:110px" type="number" min="1" max="16384" step="1" data-num="max_new_tokens" value="${s.max_new_tokens}">`) +
-      srow("Context size", "Prompt + reply budget in tokens. Older messages are left out to fit.", `<input class="input" style="width:110px" type="number" min="512" max="131072" step="1" data-num="context_tokens" value="${s.context_tokens}">`) +
+      srow("Python output tokens", "Base output budget for the Python engine.", `<input class="input" style="width:110px" type="number" min="1" max="16384" step="1" data-num="max_new_tokens" value="${s.max_new_tokens}">`) +
+      srow("Python context size", "Prompt and reply budget for the Python engine.", `<input class="input" style="width:110px" type="number" min="512" max="131072" step="1" data-num="context_tokens" value="${s.context_tokens}">`) +
       srow("Model folder", "config.json, tokenizer and .safetensors weights. Used as-is, never modified.", `<input class="input" data-path="model_path" value="${esc(s.model_path)}">`, true) +
       srow("Adapter folder", "adapter_config.json + adapter_model.safetensors", `<input class="input" data-path="adapter_path" value="${esc(s.adapter_path)}">`, true) +
       srow("Project folder", "Holds the aicoder package that runs the model", `<input class="input" data-path="project_root" value="${esc(s.project_root)}">`, true) +
@@ -3253,12 +3457,31 @@ async function init() {
     if (t) { t.title = e.payload.title; renderBrowserTabs(); }
   });
   await listen("gen-token", onPiece("text"));
+  await listen("gen-progress", ({ payload }) => {
+    const s = state.stream;
+    if (!s || payload.gen_id !== s.genId) return;
+    if (["Continuing task", "Resuming after compaction", "Summary unavailable, keeping history"].includes(payload.phase)) {
+      s.notice = payload.phase;
+      s.noticeUntil = performance.now() + 8000;
+    }
+    s.progress = payload;
+    updateProgress(s);
+  });
   await listen("canvas-changed", (e) => { if (e.payload.conversation_id === state.current) openCanvas(e.payload.id); });
   await listen("gen-tool", (e) => {
     const s = state.stream, c = e.payload.call;
     if (!s || s.genId !== e.payload.gen_id || !c) return;
     const i = s.tools.findIndex((t) => t.id === c.id);
+    s.revision = (s.revision || 0) + 1;
     if (i >= 0) s.tools[i] = c; else s.tools.push(c);
+    if (c.status === "waiting") {
+      s.progress = { ...s.progress, phase: "Waiting for your approval" };
+      updateProgress(s);
+    } else if (c.status === "running" && s.progress?.phase === "Waiting for your approval") {
+      s.progress.phase = "Running tool";
+      updateProgress(s);
+    }
+    updateProgress(s);
     renderStream(true);
     if (c.status === "waiting") { notifyDone(false); invoke("request_attention").catch(() => {}); }
     if (c.status === "done" && c.name === "write_file" && /\.html?$/i.test(c.args?.path || "")) previewAgentFile(s.convId, c.args.path);
@@ -3271,9 +3494,14 @@ async function init() {
     renderStream(false);
   });
   await listen("gen-think", onPiece("think"));
-  await listen("gen-done", async (e) => {
+  const finishStream = async (e) => {
     const p = e.payload, s = state.stream;
-    if (!s || s.genId !== p.gen_id) { loadConvs(); return; }
+    if (!s || s.genId !== p.gen_id) {
+      earlyFinish = { genId: p.gen_id, complete: () => finishStream(e) };
+      loadConvs();
+      return;
+    }
+    clearInterval(s.clock);
     state.stream = null;
     if (p.message) recordSpeed(p.message.meta);
     if (p.message && p.reason !== "cancelled") voiceReply(p.message.content);
@@ -3289,7 +3517,8 @@ async function init() {
     }
     updateComposer();
     loadConvs();
-  });
+  };
+  await listen("gen-done", finishStream);
   state.plugins = await invoke("list_plugins").catch(() => []);
 
   state.settings = await invoke("get_settings");

@@ -961,6 +961,17 @@ dialog[open]::backdrop { animation: fade-in .3s var(--ease-out-soft); }
 
 /* /compact: where a chat was summarized */
 .compact-mark { margin: 18px 0; }
+.gen-progress { margin-top: 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1.55; overflow-wrap: anywhere; }
+.task-progress { padding: 10px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
+.task-phase { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.task-phase strong { font-size: 13px; color: var(--text); }
+.task-detail:not(:empty) { margin: 3px 0; }
+.context-track { margin: 8px 0 4px; height: 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.context-track i { display: block; height: 100%; background: var(--brand); transition: width .2s ease-out; }
+.act.continue-act { width: auto; padding: 0 10px; font-weight: 600; color: var(--text); background: var(--hover); }
+.msg:not(.last) .continue-act { display: none; }
+.compact-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 680px; margin: 8px auto 0; }
+.compact-controls .gen-progress { margin-top: 0; }
 .compact-mark .cm-line { display: flex; align-items: center; gap: 12px; color: var(--faint); font-size: 12.5px; }
 .compact-mark .cm-line::before, .compact-mark .cm-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .compact-mark .cm-line span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -1083,6 +1094,22 @@ dialog[open]::backdrop { animation: fade-in .3s var(--ease-out-soft); }
 .cp-actions .ghost { border: 1px solid var(--line); color: var(--text); }
 
 .proj-row .proj-n { margin-left: auto; color: var(--faint); font-size: 11.5px; }
+
+/* floating toolbar for quoting selected text in a message */
+.sel-quote {
+  position: fixed; z-index: 60; display: flex; gap: 2px; padding: 4px;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 10px 28px var(--shadow); transform: translate(-50%, -100%);
+  animation: selpop .1s ease-out;
+}
+.sel-quote[hidden] { display: none; }
+.sel-quote button {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px;
+  border-radius: 7px; color: var(--text); font-size: 12.5px; white-space: nowrap;
+}
+.sel-quote button:hover { background: var(--hover); }
+.sel-quote button[data-sel=quote] { color: var(--accent); font-weight: 600; }
+@keyframes selpop { from { opacity: 0; transform: translate(-50%, calc(-100% + 4px)); } }
 
 /* PC control */
 .pc-btn { display: inline-flex; align-items: center; gap: 5px; }

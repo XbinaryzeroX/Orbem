@@ -41,7 +41,8 @@ pub fn parse_offload(log: &str) -> Option<(u32, u32)> {
 /// Rough token count of one message: text ~3 characters a token; an image ~800 tokens (llama.cpp's
 /// vision encoders use 256-1,000).
 pub fn estimate_tokens(m: &Value) -> u32 {
-    match &m["content"] {
+    let calls = m.get("tool_calls").map_or(0, |v| v.to_string().chars().count() as u32 / 3);
+    calls + match &m["content"] {
         Value::String(s) => s.chars().count() as u32 / 3 + 8,
         Value::Array(parts) => parts.iter().map(|p| match p["type"].as_str() {
             Some("image_url") => 800,
@@ -53,18 +54,18 @@ pub fn estimate_tokens(m: &Value) -> u32 {
 
 /// Keep the system message and the latest turn; drop the oldest turns until the estimate fits.
 pub fn fit_messages(messages: Vec<Value>, budget_tokens: u32) -> (Vec<Value>, usize) {
-    let est = estimate_tokens;
     let (system, mut rest): (Vec<Value>, Vec<Value>) = messages.into_iter().partition(|m| m["role"] == "system");
-    let total = |sys: &[Value], r: &[Value]| sys.iter().chain(r.iter()).map(est).sum::<u32>();
+    let mut total: u32 = system.iter().chain(&rest).map(estimate_tokens).sum();
     let mut dropped = 0;
-    while rest.len() > 1 && total(&system, &rest) > budget_tokens {
-        rest.remove(0);
+    while dropped + 1 < rest.len() && total > budget_tokens {
+        total -= estimate_tokens(&rest[dropped]);
         dropped += 1;
-        while rest.len() > 1 && (rest[0]["role"] == "assistant" || rest[0]["role"] == "tool") {
-            rest.remove(0);
+        while dropped + 1 < rest.len() && (rest[dropped]["role"] == "assistant" || rest[dropped]["role"] == "tool") {
+            total -= estimate_tokens(&rest[dropped]);
             dropped += 1;
         }
     }
+    rest.drain(..dropped);
     (system.into_iter().chain(rest).collect(), dropped)
 }
 
@@ -105,7 +106,9 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
     {
         let mut g = engine.inner.lock().unwrap();
         g.slot_conv = None;
-        g.slot_model = Path::new(&s.gguf_path).file_stem().and_then(|n| n.to_str()).unwrap_or("model").to_string();
+        // Never restore a 1M slot snapshot into a 64K window.
+        let model = Path::new(&s.gguf_path).file_stem().and_then(|n| n.to_str()).unwrap_or("model");
+        g.slot_model = format!("{model}-ctx{}", s.gguf_ctx_now());
     }
     let mut cmd = Command::new(&exe);
     // context window: this model's setting; the cache is 8-bit (half the memory of 16-bit, no
@@ -114,8 +117,10 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
     let (trained, ..) = crate::models::gguf_ctx_limits(Path::new(&s.gguf_path));
     cmd.args(["-m", &s.gguf_path, "--host", "127.0.0.1", "--port", &port.to_string(), "-c", &ctx.to_string(),
               "-ctk", "q8_0", "-ctv", "q8_0", "--fit", "on", "--jinja", "--no-webui"]);
-    // two slots sharing one cache: slot 0 keeps your conversation, slot 1 serves Ultracode's helpers and
-    // compaction, so a helper no longer pushes the whole conversation out (which forced a full re-read)
+    // Let llama.cpp fit layers to currently free GPU memory, leaving desktop
+    // headroom. Bound its extra host prompt cache separately from the KV window.
+    cmd.args(["--fit-target", &s.gguf_gpu_margin_mib.to_string(), "--cache-ram", "2048"]);
+    // Slot 0 keeps the conversation and compaction, slot 1 serves helpers.
     cmd.args(["-np", "2", "--kv-unified"]);
     // processed history can be saved to disk and loaded back (see slot_switch)
     cmd.arg("--slot-save-path").arg(&slots);
@@ -261,14 +266,12 @@ pub fn slot_switch(engine: &Engine, port: u16, conv: &str) {
 pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id: &str, messages: Vec<Value>, s: &Settings) {
     let eff = crate::settings::effort_params(s);
     let (epoch, flag) = {
-        let mut g = engine.inner.lock().unwrap();
-        g.cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let g = engine.inner.lock().unwrap();
         (g.epoch, Arc::clone(&g.cancel_flag))
     };
-    // No fixed output cap: a reply may use all of the context window the prompt leaves free. Old turns
-    // are dropped only to keep at least a quarter of the window (up to 32K tokens) free for the reply.
+    // Reserve space for a model pass. The whole turn also has its own budget.
     let ctx_tokens = s.gguf_ctx_now();
-    let reserve = (ctx_tokens / 4).min(32_768).max(512);
+    let reserve = (ctx_tokens / 4).min(s.gguf_reply_tokens).max(512);
     let (msgs, dropped) = fit_messages(messages, ctx_tokens.saturating_sub(reserve).max(512));
     let (dir, roots) = crate::agent_folder(engine, conversation_id);
     // Orbem Code chats are agents (files, commands, helpers); Orbem Chat chats are a plain assistant
@@ -299,10 +302,15 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             slot: if companion { 1 } else { 0 },
             ctx_tokens,
             n_out: 0,
+            calls: Default::default(),
+            work: Default::default(),
+            code: tools_on && !companion,
+            last_output: 0,
             n_prompt: 0,
             first: None,
             t0: Instant::now(),
             length_hit: false,
+            closing: false,
             pc: None,
             shots: vec![],
         };
@@ -310,15 +318,10 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
         let result = crate::agent::run_reply(&mut run, msgs, kind);
         run.pc = None; // done using the PC: stop watching Esc, take the bar away
         let secs = run.t0.elapsed().as_secs_f64();
-        if let Err(e) = result {
-            if run.n_out == 0 {
-                return engine.handle(epoch, json!({"ev": "error", "id": gen_id, "error": e}));
-            }
-            engine.handle(epoch, json!({"ev": "token", "id": gen_id, "text": format!("
-
-_(Stopped: {e}.)_")}));
-        }
-        let reason = if flag.load(Ordering::SeqCst) { "cancelled" } else if run.length_hit { "length" } else { "eos" };
+        let cancelled = flag.load(Ordering::SeqCst);
+        let error = result.err().filter(|_| !cancelled);
+        let reason = if cancelled { "cancelled" } else if run.length_hit { "length" }
+            else if error.is_some() { "error" } else if run.closing { "budget" } else { "eos" };
         if !companion && run.n_prompt > 4_000 {
             let (eng, conv) = (Arc::clone(&engine), conv_id.clone());
             std::thread::spawn(move || {
@@ -337,6 +340,8 @@ _(Stopped: {e}.)_")}));
         engine.handle(epoch, json!({
             "ev": "done", "id": gen_id, "reason": reason, "tokens": run.n_out,
             "seconds": (secs * 100.0).round() / 100.0, "ttft_s": run.first.map(|f| (f * 1000.0).round() / 1000.0),
+            "last_output": run.last_output, "error": error, "continuations": run.work.continuations,
+            "compactions": run.work.compactions, "max_new_tokens": run.work.limits(&s).0,
             "tok_s": ((run.n_out as f64 / secs.max(1e-6)) * 10.0).round() / 10.0, "prompt_tokens": run.n_prompt,
         }));
     });

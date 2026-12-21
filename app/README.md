@@ -1,16 +1,35 @@
-# aicoder Chat: local desktop chat for your model
+# Orbem desktop app
 
-A Windows desktop chat app (Rust + Tauri 2) that runs **your existing model**: IBM Granite-4.2-8B with your trained
-LoRA adapter `experiments/runs/pilot-short-001/adapter`. It uses the same files and the same loading code as
-training, evaluation and `scripts/chat.py`. It never downloads, trains or substitutes a model, and never writes
-to the model files.
+Orbem runs local models on Windows using Rust and Tauri 2. GGUF inference uses your own model and
+`tools\llama.cpp\bin\llama-server.exe` under the configured project folder. The optional Python backend
+uses the project's Granite model and adapter. The Windows release contains the app and its UI. Keep your
+model files and inference runtime installed separately.
+
+## Update a portable copy
+
+Use PowerShell in the folder containing `orbem.exe`. If your old download has a versioned name, rename it
+to `orbem.exe` once so your shortcut can always launch the same file. Close Orbem before updating.
+
+With [GitHub CLI](https://cli.github.com/) signed into an account that can access the private repository,
+download the two updater files once and run the command.
+
+```powershell
+gh release download --repo XbinaryzeroX/orbem --pattern "update.*"
+.\update.cmd
+```
+
+For future releases, run just `.\update.cmd`. Use `.\update.cmd -Check` to check for updates.
+From a source checkout the default destination is `app\src-tauri\target\release\orbem.exe`.
+To select another copy, use `.\update.cmd -Path "D:\Apps\Orbem\orbem.exe"`.
+Each successful upgrade replaces the previous backup. To roll back, close Orbem and copy
+`orbem.exe.bak` over `orbem.exe`. The updater only replaces the desktop executable.
 
 ## Launch
 
 Release build (no console window):
 
 ```powershell
-& "C:\Users\infob\Documents\Claude\AI-Nerual-Network\app\src-tauri\target\release\orbem.exe"
+.\app\src-tauri\target\release\orbem.exe
 ```
 
 Build it (from the project folder; Rust is installed per-user in `%USERPROFILE%\.cargo`):

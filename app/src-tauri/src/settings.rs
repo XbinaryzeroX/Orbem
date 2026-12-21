@@ -31,6 +31,15 @@ pub struct Settings {
     /// context window per GGUF model (file name -> tokens); a model not listed uses its default
     /// (models::gguf_ctx_limits). Replaces gguf_ctx, which is kept only so old settings files load.
     pub gguf_ctx_by_model: std::collections::BTreeMap<String, u32>,
+    /// Shared by all model passes (including helpers) for one user turn.
+    pub gguf_reply_tokens: u32,
+    pub gguf_tool_limit: u32,
+    pub gguf_code_tokens: u32,
+    pub gguf_code_tool_limit: u32,
+    pub gguf_code_continuations: u32,
+    pub gguf_stall_seconds: u32,
+    /// Free VRAM target for llama.cpp's automatic CPU/GPU split.
+    pub gguf_gpu_margin_mib: u32,
     /// What the agent may do on its own (llama.cpp models): manual | accept_edits | plan | auto | bypass
     pub permission_mode: String,
     /// deepest thinking + helper agents (spawn_subagent)
@@ -96,8 +105,9 @@ pub struct Settings {
     pub workspace_dir: String,
     /// Website answers are written to a project folder and shown live in the side panel.
     pub live_preview: bool,
-    /// When a chat fills ~75% of its context window, summarize it before the next message (/autocompact).
+    /// Summarize long chats before the next message (/autocompact).
     pub auto_compact: bool,
+    pub compact_percent: u32,
     /// The model may search the web (DuckDuckGo) and read pages, with cited sources.
     pub web_search: bool,
     /// Remember facts about you across chats (Settings → Memory).
@@ -129,6 +139,13 @@ impl Default for Settings {
             gguf_path: root.join(".cache").join("gguf").join("Qwen3.8-27B-Q4_K_M.gguf").display().to_string(),
             gguf_ctx: 8192,
             gguf_ctx_by_model: Default::default(),
+            gguf_reply_tokens: 4096,
+            gguf_tool_limit: 16,
+            gguf_code_tokens: 8192,
+            gguf_code_tool_limit: 32,
+            gguf_code_continuations: 2,
+            gguf_stall_seconds: 90,
+            gguf_gpu_margin_mib: 1536,
             permission_mode: "manual".into(),
             ultracode: false,
             fast_mode: false,
@@ -136,6 +153,7 @@ impl Default for Settings {
             workspace_dir: default_workspace().display().to_string(),
             live_preview: true,
             auto_compact: true,
+            compact_percent: 60,
             web_search: true,
             memory: true,
             mcp_servers: vec![],
@@ -223,12 +241,21 @@ pub fn default_workspace() -> PathBuf {
 /// What the model is told when live preview is on, so the app can save each file it writes.
 pub const BUILD_INSTRUCTIONS: &str = "When the user asks you to build a website, web page or web app, write complete files. Put each file in its own code block and write the file name after the language on the opening fence line, for example ```html index.html, then ```css style.css, then ```js script.js. Write index.html first and link the other files with relative paths. Never leave parts out with comments like \"rest of the code here\": the files are saved and shown to the user live as you write them.";
 
-/// The app lives in <project>/app/src-tauri, so the project is two levels up from the crate.
+/// A downloaded build must not inherit the publisher's project folder.
+fn project_root_for(exe: &Path) -> PathBuf {
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    for ancestor in dir.ancestors() {
+        if ancestor.ends_with("app/src-tauri/target") {
+            if let Some(root) = ancestor.ancestors().nth(3) {
+                return root.to_path_buf();
+            }
+        }
+    }
+    dir.to_path_buf()
+}
+
 fn default_project_root() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    let p = p.canonicalize().unwrap_or(p);
-    // canonicalize() on Windows yields a \\?\ verbatim path; Python and users expect the normal form
-    PathBuf::from(p.display().to_string().trim_start_matches(r"\\?\"))
+    std::env::current_exe().map(|exe| project_root_for(&exe)).unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// <hf-cache>/models--org--name/snapshots/<revision>/ : the newest snapshot folder that has a config.json.
@@ -247,6 +274,24 @@ impl Settings {
     pub fn load(path: &Path) -> Self {
         let raw = std::fs::read_to_string(path).ok();
         let mut s: Settings = raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
+        // Split the old shared limits once. Keep explicitly tuned values.
+        if let Some(raw) = raw.as_deref() {
+            if !raw.contains("\"gguf_code_tokens\"") && s.gguf_reply_tokens != 4096 {
+                s.gguf_code_tokens = s.gguf_reply_tokens;
+            }
+            if !raw.contains("\"gguf_code_tool_limit\"") && s.gguf_tool_limit != 16 {
+                s.gguf_code_tool_limit = s.gguf_tool_limit;
+            }
+        }
+        // Migrate only the active 1M profile once. The next save records the new
+        // settings, so manually selecting 1M again survives future restarts.
+        if s.model_choice == "gguf" && raw.as_deref().is_some_and(|r| !r.contains("\"gguf_reply_tokens\"")) {
+            if let Some(name) = Path::new(&s.gguf_path).file_name().and_then(|n| n.to_str()) {
+                if s.gguf_ctx_by_model.get(name) == Some(&1_048_576) {
+                    s.gguf_ctx_by_model.insert(name.to_string(), 65_536);
+                }
+            }
+        }
         // settings from before effort levels: the old thinking switch becomes "high"
         if s.thinking && raw.as_deref().is_some_and(|r| !r.contains("\"effort\"")) {
             s.effort = "high".into();
@@ -304,6 +349,24 @@ impl Settings {
         if self.gguf_ctx_by_model.values().any(|c| !(2048..=1_048_576).contains(c)) {
             return Err("a model's context size must be between 2,048 and 1,048,576 tokens".into());
         }
+        if [self.gguf_reply_tokens, self.gguf_code_tokens].iter().any(|n| !(256..=131_072).contains(n)) {
+            return Err("GGUF reply budget must be between 256 and 131,072 tokens".into());
+        }
+        if [self.gguf_tool_limit, self.gguf_code_tool_limit].iter().any(|n| !(1..=256).contains(n)) {
+            return Err("choose between 1 and 256 tool calls per reply".into());
+        }
+        if self.gguf_code_continuations > 4 {
+            return Err("choose between 0 and 4 automatic Code continuations".into());
+        }
+        if !(15..=900).contains(&self.gguf_stall_seconds) {
+            return Err("stall timeout must be between 15 and 900 seconds".into());
+        }
+        if !(512..=8192).contains(&self.gguf_gpu_margin_mib) {
+            return Err("GPU headroom must be between 512 and 8,192 MiB".into());
+        }
+        if !(25..=95).contains(&self.compact_percent) {
+            return Err("auto-compact threshold must be between 25% and 95%".into());
+        }
         if !["acrylic", "mica", "solid"].contains(&self.backdrop.as_str()) {
             return Err("window background must be acrylic, mica or solid".into());
         }
@@ -343,7 +406,7 @@ impl Settings {
 
     pub fn model_key(&self) -> String {
         if self.model_choice == "gguf" {
-            format!("gguf|{}|{}|{}|fast={}", self.project_root, self.gguf_path, self.gguf_ctx_now(), self.fast_mode)
+            format!("gguf|{}|{}|{}|fast={}|margin={}", self.project_root, self.gguf_path, self.gguf_ctx_now(), self.fast_mode, self.gguf_gpu_margin_mib)
         } else if self.model_choice == "diffusion" {
             format!("diffusion|{}|{}|{}|{:.2}", self.project_root, self.python_path, self.diffusion_path, self.max_vram_fraction)
         } else {
@@ -364,6 +427,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_uses_the_installed_project_or_portable_folder() {
+        for (exe, root) in [
+            ("checkout/app/src-tauri/target/release/orbem.exe", "checkout"),
+            ("checkout/app/src-tauri/target/debug/deps/orbem.exe", "checkout"),
+            ("portable/orbem.exe", "portable"),
+        ] {
+            assert_eq!(project_root_for(Path::new(exe)), Path::new(root));
+        }
+    }
+
+    #[test]
     fn defaults_are_valid_and_roundtrip() {
         let s = Settings::default();
         s.validate().unwrap();
@@ -373,6 +447,38 @@ mod tests {
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_migrate_the_active_million_token_window_once() {
+        let dir = std::env::temp_dir().join(format!("orbem-settings-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, r#"{"model_choice":"gguf","gguf_path":"Qwen3.6-35B-A3B.gguf","gguf_ctx_by_model":{"Qwen3.6-35B-A3B.gguf":1048576,"other.gguf":1048576}}"#).unwrap();
+        let mut settings = Settings::load(&path);
+        assert_eq!(settings.gguf_path, "Qwen3.6-35B-A3B.gguf");
+        assert_eq!(settings.gguf_ctx_now(), 65_536);
+        assert_eq!(settings.gguf_ctx_by_model["other.gguf"], 1_048_576);
+        settings.gguf_ctx_by_model.insert(settings.gguf_path.clone(), 1_048_576);
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).gguf_ctx_now(), 1_048_576);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reply_limits_apply_without_reloading_but_gpu_margin_requires_reload() {
+        let mut s = Settings::default();
+        s.model_choice = "gguf".into();
+        let key = s.model_key();
+        s.gguf_reply_tokens = 8192;
+        s.gguf_stall_seconds = 120;
+        s.gguf_tool_limit = 32;
+        s.compact_percent = 65;
+        assert_eq!(s.model_key(), key);
+        s.gguf_gpu_margin_mib = 2048;
+        assert_ne!(s.model_key(), key);
+        s.gguf_stall_seconds = 0;
+        assert!(s.validate().is_err());
     }
 
     #[test]

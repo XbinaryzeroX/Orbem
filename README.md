@@ -1,4 +1,20 @@
-# aicoder: independent coding-model research
+# Orbem
+
+Orbem is a local Windows x64 chat and coding app. [Download the latest release](https://github.com/XbinaryzeroX/orbem/releases/latest) or see the [desktop app guide](app/README.md).
+
+## Update Orbem from PowerShell
+
+Close Orbem. From this project folder, run
+
+```powershell
+.\update.cmd
+```
+
+Use `.\update.cmd -Check` to check without installing. You need [GitHub CLI](https://cli.github.com/) signed in with access to this private repository (`gh auth login`). If your checkout predates the command, run `git pull --ff-only` first.
+
+The command updates `app\src-tauri\target\release\orbem.exe` from the latest stable release. It verifies the SHA-256 digest and app version, then keeps the previous executable as `orbem.exe.bak`. It leaves your chats, settings, local models, inference tools and source files in place. See [portable updates](app/README.md#update-a-portable-copy) for other install locations.
+
+## aicoder research
 
 A from-the-ground-up research stack for building a specialized **coding model**. It runs on one consumer GPU
 today, with a documented path to a small multi-node cluster.
