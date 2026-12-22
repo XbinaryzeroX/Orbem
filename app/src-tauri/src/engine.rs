@@ -631,11 +631,11 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(
-            display_model_name(r"C:\p\.cache\huggingface\hub\models--ibm-granite--granite-4.2-8b\snapshots\a70421"),
+            display_model_name(&crate::platform::test_path(r"C:\p\.cache\huggingface\hub\models--ibm-granite--granite-4.2-8b\snapshots\a70421")),
             "ibm-granite/granite-4.2-8b"
         );
-        assert_eq!(display_model_name(r"D:\models\my-model"), "my-model");
-        assert_eq!(adapter_name(r"C:\p\experiments\runs\pilot-short-001\adapter"), "pilot-short-001");
-        assert_eq!(adapter_name(r"C:\x\my-lora"), "my-lora");
+        assert_eq!(display_model_name(&crate::platform::test_path(r"D:\models\my-model")), "my-model");
+        assert_eq!(adapter_name(&crate::platform::test_path(r"C:\p\experiments\runs\pilot-short-001\adapter")), "pilot-short-001");
+        assert_eq!(adapter_name(&crate::platform::test_path(r"C:\x\my-lora")), "my-lora");
     }
 }

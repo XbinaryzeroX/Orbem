@@ -125,7 +125,7 @@ impl Default for Settings {
         let root = default_project_root();
         let model = find_snapshot(&root.join(".cache").join("huggingface").join("hub").join("models--ibm-granite--granite-4.2-8b"));
         Self {
-            python_path: root.join(".venv").join("Scripts").join("python.exe").display().to_string(),
+            python_path: (if cfg!(windows) { root.join(".venv").join("Scripts").join("python.exe") } else { root.join(".venv").join("bin").join("python") }).display().to_string(),
             model_path: model.map(|p| p.display().to_string()).unwrap_or_default(),
             adapter_path: root.join("experiments").join("runs").join("rft-v1").join("adapter").display().to_string(),
             use_adapter: true,
@@ -234,7 +234,7 @@ pub fn system_prompt(s: &Settings, project_instructions: Option<&str>) -> Option
 
 /// Documentsicoder Projects (the AI's own folder for the projects it builds).
 pub fn default_workspace() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
+    let home = crate::platform::home().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
     home.join("Documents").join("Orbem Projects")
 }
 
@@ -441,7 +441,7 @@ mod tests {
     fn defaults_are_valid_and_roundtrip() {
         let s = Settings::default();
         s.validate().unwrap();
-        assert!(s.python_path.ends_with("python.exe"));
+        assert!(s.python_path.ends_with(if cfg!(windows) { "python.exe" } else { "python" }));
         let dir = std::env::temp_dir().join(format!("aicoder-settings-{}", uuid::Uuid::new_v4()));
         let p = dir.join("settings.json");
         s.save(&p).unwrap();
@@ -540,12 +540,12 @@ mod tests {
     #[test]
     fn context_window_per_gguf_model() {
         let mut s = Settings { model_choice: "gguf".into(), ..Settings::default() };
-        s.gguf_path = r"C:\m\Qwen3.6-35B-A3B-Q4_K_M.gguf".into();
+        s.gguf_path = crate::platform::test_path(r"C:\m\Qwen3.6-35B-A3B-Q4_K_M.gguf");
         assert_eq!(s.gguf_ctx_now(), 524_288, "Qwen3.6 defaults to 512K");
         s.gguf_ctx_by_model.insert("Qwen3.6-35B-A3B-Q4_K_M.gguf".into(), 131_072);
         assert_eq!(s.gguf_ctx_now(), 131_072);
         let k = s.model_key();
-        s.gguf_path = r"C:\m\gemma-4-12b-it-qat-q4_0.gguf".into();
+        s.gguf_path = crate::platform::test_path(r"C:\m\gemma-4-12b-it-qat-q4_0.gguf");
         assert_eq!(s.gguf_ctx_now(), 262_144, "Gemma keeps its own default");
         s.gguf_ctx_by_model.insert("gemma-4-12b-it-qat-q4_0.gguf".into(), 900_000);
         assert_eq!(s.gguf_ctx_now(), 262_144, "never past a model's largest size");

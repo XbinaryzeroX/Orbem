@@ -223,7 +223,7 @@ fn ggufs_under(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 
 /// The model folders scanned besides the project cache: your AI-Models folder, plus any you add.
 pub fn model_dirs(extra: &[String]) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AI-Models")).into_iter().collect();
+    let mut v: Vec<PathBuf> = crate::platform::home().map(|h| PathBuf::from(h).join("AI-Models")).into_iter().collect();
     v.extend(extra.iter().map(|s| PathBuf::from(s.trim())).filter(|p| !p.as_os_str().is_empty()));
     v
 }

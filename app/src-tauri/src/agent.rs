@@ -138,7 +138,8 @@ pub fn tool_specs(with_subagents: bool) -> Vec<Value> {
         func("edit_file", "Replace one exact piece of text in a file. old_text must appear exactly once.",
              json!({"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}),
              &["path", "old_text", "new_text"]),
-        func("run_command", "Run a Windows PowerShell command in the working folder and get its output.",
+        func("run_command", if cfg!(windows) { "Run a Windows PowerShell command in the working folder and get its output." }
+                else { "Run a command in the working folder and get its output. It runs in PowerShell 7 on Linux; Linux programs work too." },
              json!({"command": {"type": "string"},
                     "timeout_seconds": {"type": "integer", "description": "default 120, at most 1800 (use more for builds and installs)"}}), &["command"]),
     ];
@@ -245,7 +246,7 @@ pub fn toolchain_notes() -> &'static str {
         let mut have = vec![];
         let path = std::env::var_os("PATH").unwrap_or_default();
         for name in ["dotnet", "node", "npm", "python", "git", "cargo", "java", "go"] {
-            let found = std::env::split_paths(&path).any(|d| ["exe", "cmd", "bat"].iter().any(|e| d.join(format!("{name}.{e}")).is_file()));
+            let found = std::env::split_paths(&path).any(|d| if cfg!(windows) { ["exe", "cmd", "bat"].iter().any(|e| d.join(format!("{name}.{e}")).is_file()) } else { d.join(name).is_file() });
             if found {
                 have.push(name.to_string());
             }
@@ -276,7 +277,7 @@ pub fn toolchain_notes() -> &'static str {
 pub fn system_prompt(ctx: &Ctx, sub: bool) -> String {
     let mut p = format!(
         "You are an autonomous coding agent working on the user's computer with tools. Working folder: {}. The \
-         computer runs Windows; commands run in PowerShell. Use relative paths.\n\
+         computer runs {}. Use relative paths.\n\
          DO THE WORK YOURSELF. The user asked you to build it, not to explain how: create and edit every file with \
          write_file/edit_file, run installs, builds and tests with run_command, read the output, fix errors, and keep \
          going step after step until the task is really done. Never answer with code for the user to save, scripts \
@@ -286,7 +287,9 @@ pub fn system_prompt(ctx: &Ctx, sub: bool) -> String {
          you truly cannot do (sign-ins, purchases, decisions only they can make).\n\
          When you finish, tell the user briefly what you did and how to run it. To build a website, write index.html \
          (plus CSS and JS files) in the working folder: the user watches it live in a preview panel.{}",
-        ctx.dir.display(), toolchain_notes()
+        ctx.dir.display(),
+        if cfg!(windows) { "Windows; commands run in PowerShell" } else { "Linux; commands run in PowerShell 7 (pwsh), where Linux programs work too" },
+        toolchain_notes()
     );
     match ctx.mode.as_str() {
         "plan" => p.push_str(
@@ -322,7 +325,9 @@ pub enum Risk {
 pub fn classify_command(cmd: &str) -> Risk {
     let low = cmd.to_ascii_lowercase();
     const BLOCK_TEXT: &[&str] = &["downloadstring", "downloadfile", "-encodedcommand", "frombase64string", "hklm:",
-        "c:\\windows", "\\system32", "rm -rf /", "format c:", "git push --force", "git push -f"];
+        "c:\\windows", "\\system32", "rm -rf /", "format c:", "git push --force", "git push -f",
+        // Linux: system folders and raw devices
+        "rm -fr /", "/etc/", "/boot/", "/dev/sd", "/dev/nvme", "/proc/sys", "authorized_keys"];
     if BLOCK_TEXT.iter().any(|b| low.contains(b)) {
         return Risk::Block;
     }
@@ -330,12 +335,15 @@ pub fn classify_command(cmd: &str) -> Risk {
         "shutdown", "restart-computer", "stop-computer", "takeown", "icacls", "cacls", "vssadmin", "wbadmin",
         "clear-disk", "initialize-disk", "remove-partition", "netsh", "new-service", "sc", "sc.exe", "schtasks",
         "runas", "cipher", "iex", "invoke-expression", "set-mppreference", "add-mppreference", "reg", "reg.exe",
-        "net", "net.exe", "set-itemproperty", "new-itemproperty", "remove-itemproperty"];
+        "net", "net.exe", "set-itemproperty", "new-itemproperty", "remove-itemproperty",
+        "dd", "mkfs", "fdisk", "parted", "wipefs", "reboot", "halt", "poweroff", "init", "telinit", "iptables", "nft",
+        "passwd", "chpasswd", "useradd", "userdel", "usermod", "visudo", "mount", "umount"];
     const ASK_CMDS: &[&str] = &["remove-item", "ri", "rm", "del", "erase", "rd", "rmdir", "move-item", "mv", "move",
         "pip", "pip3", "uv", "conda", "npm", "npx", "yarn", "pnpm", "winget", "choco", "scoop", "invoke-webrequest",
         "iwr", "curl", "curl.exe", "wget", "invoke-restmethod", "irm", "start-process", "stop-process", "kill",
         "taskkill", "setx", "ssh", "scp", "sftp", "ftp", "git", "cargo", "docker", "wsl", "powershell", "pwsh", "cmd",
-        "cmd.exe", "start", "saps"];
+        "cmd.exe", "start", "saps", "bash", "sh", "zsh", "dash", "sudo", "su", "env", "xargs", "find", "nohup", "setsid",
+        "apt", "apt-get", "dpkg", "snap", "chmod", "chown", "ln", "pkill", "killall", "crontab", "systemctl", "service", "rsync", "unlink", "shred", "truncate"];
     // what's safe to run without asking for some of the ask-commands
     const SAFE_SUB: &[(&str, &[&str])] = &[
         ("git", &["status", "diff", "log", "show", "init", "add", "commit", "branch", "rev-parse", "ls-files", "blame"]),
@@ -433,7 +441,11 @@ fn wait_for_answer(call_id: &str, cancel: &AtomicBool) -> bool {
 
 /// A path the model gave, resolved against the working folder and kept inside the allowed folders.
 fn resolve(ctx: &Ctx, p: &str) -> Result<PathBuf, String> {
-    let p = p.trim();
+    // models sometimes write Windows separators (src\\a.py): off Windows those would be odd file names
+    let p = &if cfg!(windows) { p.trim().to_string() } else { p.trim().replace('\\', "/") };
+    if !cfg!(windows) && p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic() {
+        return Err(format!("{p}: a Windows path, but this computer runs Linux"));
+    }
     let raw = if p.is_empty() || p == "." { ctx.dir.clone() } else if Path::new(p).is_absolute() { PathBuf::from(p) } else { ctx.dir.join(p) };
     // normalise .. and . without touching the disk, then check against the allowed folders
     let mut out = PathBuf::new();
@@ -446,15 +458,14 @@ fn resolve(ctx: &Ctx, p: &str) -> Result<PathBuf, String> {
             other => out.push(other),
         }
     }
-    let lower = out.display().to_string().to_ascii_lowercase();
-    let inside = ctx.roots.iter().any(|r| {
-        let r = r.display().to_string().to_ascii_lowercase();
-        lower == r || lower.starts_with(&format!("{}\\", r.trim_end_matches('\\')))
-    });
+    // Windows names ignore case; Linux names don't (Path::starts_with compares whole folder names)
+    let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.display().to_string().to_ascii_lowercase()) } else { p.to_path_buf() };
+    let target = key(&out);
+    let inside = ctx.roots.iter().any(|r| target.starts_with(key(r)));
     if !inside {
         return Err(format!("{p} is outside the folders the agent may use ({})", ctx.dir.display()));
     }
-    if lower.len() > 2 && lower[2..].contains(':') {
+    if cfg!(windows) && out.display().to_string().chars().skip(2).any(|c| c == ':') {
         return Err(format!("{p}: not a usable path")); // alternate data streams (file.txt:hidden)
     }
     Ok(out)
@@ -605,7 +616,7 @@ fn edit(ctx: &Ctx, args: &Value) -> Result<String, String> {
 /// Run a PowerShell command in `dir` (output capped, killed on timeout or Stop).
 pub fn run_command(dir: &Path, cmd: &str, timeout: Duration, cancel: &AtomicBool) -> String {
     let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; {cmd}");
-    let mut c = Command::new("powershell.exe");
+    let mut c = crate::platform::powershell();
     c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -650,8 +661,8 @@ pub fn run_command(dir: &Path, cmd: &str, timeout: Duration, cancel: &AtomicBool
         let stopped = cancel.load(Ordering::SeqCst);
         if stopped || t0.elapsed() > timeout {
             // end the whole process tree (a command may have started others)
-            let mut kill_tree = Command::new("taskkill");
-            kill_tree.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+            let mut kill_tree = crate::platform::kill_tree(child.id());
+            kill_tree.stdout(Stdio::null()).stderr(Stdio::null());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -1412,7 +1423,7 @@ mod tests {
         c.pc = Some(false);
         c.web = false;
         let on = names(&prepare(&c, &mut vec![], Tools::Chat));
-        assert!(on.contains(&"pc_click".to_string()) && !on.contains(&"web_search".to_string()), "web search stays off");
+        assert!(on.contains(&"pc_click".to_string()) == cfg!(windows) && !on.contains(&"web_search".to_string()), "web search stays off");
         assert!(!names(&prepare(&c, &mut vec![], Tools::Research)).iter().any(|n| n.starts_with("pc_")));
         // only the newest three screenshots stay in the conversation
         let mut m = vec![];

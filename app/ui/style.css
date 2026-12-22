@@ -1119,3 +1119,10 @@ dialog[open]::backdrop { animation: fade-in .3s var(--ease-out-soft); }
 .pc-btn.on span, .pc-btn.on svg { color: #f59e0b; }
 .pc-btn.on span { font-weight: 600; }
 .pc-btn.off { opacity: .5; }
+
+/* Linux often draws this on the CPU: skip the glass blur, which makes scrolling and typing stutter */
+html[data-platform=linux] *, html[data-platform=linux] *::backdrop { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html[data-platform=linux] [hidden] { display: none !important; }
+/* without blur, things that open over other text need a solid background */
+html[data-platform=linux] :is(.popover, .menu, .menu-tip, dialog, .usage-pop, .toast, .slash-menu) { --glass: #161616; --glass-fill: #161616; background-color: #161616 !important; }
+html[data-platform=linux][data-theme=light] :is(.popover, .menu, .menu-tip, dialog, .usage-pop, .toast, .slash-menu) { --glass: #fdfdfd; --glass-fill: #fdfdfd; background-color: #fdfdfd !important; }

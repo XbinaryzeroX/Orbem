@@ -105,7 +105,7 @@ impl Terminal {
             }
         });
         if let Some(arg) = cd_arg {
-            let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
+            let home = crate::platform::home().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
             let cwd = self.cwd.lock().unwrap().clone();
             match resolve_cd(&cwd, arg, &home) {
                 Ok(p) => *self.cwd.lock().unwrap() = p,
@@ -118,6 +118,13 @@ impl Terminal {
         let cwd = self.cwd.lock().unwrap().clone();
         let mut c = if shell == "cmd" {
             // chcp 65001: UTF-8 output; raw_arg keeps cmd's own quoting intact
+            #[cfg(not(windows))]
+            let c = {
+                let mut c = crate::platform::grouped("bash");
+                c.args(["-c", cmd]);
+                c
+            };
+            #[cfg(windows)]
             let mut c = Command::new("cmd.exe");
             #[cfg(windows)]
             {
@@ -127,7 +134,7 @@ impl Terminal {
             c
         } else {
             let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; {cmd}");
-            let mut c = Command::new("powershell.exe");
+            let mut c = crate::platform::powershell();
             c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]);
             c
         };
@@ -193,8 +200,8 @@ impl Terminal {
     /// Stop the running command and everything it started.
     pub fn kill(&self) -> Result<bool, String> {
         let Some((_, pid)) = *self.running.lock().unwrap() else { return Ok(false) };
-        let mut c = Command::new("taskkill");
-        c.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut c = crate::platform::kill_tree(pid);
+        c.stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

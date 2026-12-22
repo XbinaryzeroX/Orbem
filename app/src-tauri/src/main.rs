@@ -16,7 +16,12 @@ mod settings;
 mod web;
 mod docs;
 mod mcp;
+#[cfg(windows)]
 mod pc;
+#[cfg(not(windows))]
+#[path = "pc_unsupported.rs"]
+mod pc;
+mod platform;
 mod site;
 mod terminal;
 mod turn;
@@ -71,7 +76,7 @@ fn new_project_dir(state: &AppState, name: &str) -> R<String> {
 }
 
 fn claude_home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude"))
+    crate::platform::home().map(|h| PathBuf::from(h).join(".claude"))
 }
 
 fn rescan_plugins(state: &AppState) -> Vec<Plugin> {
@@ -224,7 +229,7 @@ fn model_sees_images(s: &Settings) -> bool {
 
 /// PC control for a reply: None = off, Some(vision) = on, and whether the model can look at screenshots.
 pub(crate) fn pc_control(s: &Settings) -> Option<bool> {
-    (s.pc_control && s.model_choice == "gguf").then(|| model_sees_images(s))
+    (cfg!(windows) && s.pc_control && s.model_choice == "gguf").then(|| model_sees_images(s))
 }
 
 const MAX_FILES: usize = 10;
@@ -597,6 +602,9 @@ fn start_dictation() -> R<()> {
         keybd_event(b'H', 0, 0, 0);
         keybd_event(b'H', 0, KEYUP, 0);
         keybd_event(VK_LWIN, 0, KEYUP, 0);
+    }
+    if !cfg!(windows) {
+        return Err("Dictation uses Windows voice typing, so it isn't available on Linux.".into());
     }
     Ok(())
 }
@@ -1315,9 +1323,13 @@ fn reveal_path(app: AppHandle, path: String) -> R<()> {
     if !p.exists() || !allowed.iter().any(|d| p.starts_with(d)) {
         return Err("can only show files this app exported".into());
     }
-    std::process::Command::new("explorer.exe")
-        .arg(format!("/select,{}", p.display()))
-        .spawn()
+    let mut c = platform::open_folder();
+    if cfg!(windows) {
+        c.arg(format!("/select,{}", p.display()));
+    } else {
+        c.arg(p.parent().unwrap_or(&p));
+    }
+    c.spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1674,7 +1686,7 @@ fn open_folder(state: State<'_, AppState>, path: String) -> R<()> {
     if !p.starts_with(&ws) || !p.is_dir() {
         return Err("can only open folders in the projects folder".into());
     }
-    std::process::Command::new("explorer.exe").arg(path.trim()).spawn().map_err(|e| e.to_string())?;
+    platform::open_folder().arg(path.trim()).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1866,7 +1878,7 @@ fn main() {
             let term_start = Some(PathBuf::from(settings.terminal_start.trim())).filter(|p| !p.as_os_str().is_empty() && p.is_dir())
                 .or_else(|| Some(PathBuf::from(settings.workspace_dir.trim())).filter(|p| !p.as_os_str().is_empty() && p.is_dir()))
                 .or_else(|| Some(PathBuf::from(&settings.project_root)).filter(|p| p.is_dir()))
-                .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+                .or_else(|| crate::platform::home().map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("C:\\"));
             let state = AppState {
                 db: Mutex::new(db),

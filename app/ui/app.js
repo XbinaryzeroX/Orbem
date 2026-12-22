@@ -7,6 +7,18 @@ const { listen } = window.__TAURI__.event;
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// Linux (WebKitGTK): no speech synthesis, PC control or cheap glass blur
+const onLinux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+if (onLinux) document.documentElement.dataset.platform = "linux";
+const hasSpeech = "speechSynthesis" in window;
+if (!hasSpeech) {
+  window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  window.speechSynthesis = { getVoices: () => [], cancel() {}, speak(u) {
+    showNote("Read aloud isn't available on this system.", true);
+    setTimeout(() => u.onend && u.onend(), 0);
+  } };
+}
+
 // ---------------------------------------------------------------- icons
 const ICONS = {
   panel: '<path d="M5.6 4L18.4 4C20.16 4 21 4.84 21 6.6L21 17.4C21 19.16 20.16 20 18.4 20L5.6 20C3.84 20 3 19.16 3 17.4L3 6.6C3 4.84 3.84 4 5.6 4Z"/><path d="M9 4v16"/>',
@@ -761,6 +773,7 @@ function renderPermBtn() {
 }
 // ---- PC control: the model opens apps, clicks and types on this PC (src-tauri/src/pc.rs)
 function renderPcBtn() {
+  if (onLinux) { $("#pc-btn").hidden = true; document.body.dataset.pc = "off"; return; }
   const b = $("#pc-btn"), on = !!state.settings.pc_control, can = agentModel();
   document.body.dataset.pc = on && can ? "on" : "off";
   b.innerHTML = `${icon("cpu")}<span>${on ? "PC on" : "PC"}</span>`;
@@ -2236,7 +2249,7 @@ async function renderSettingsSection() {
     html = head("General", "") +
       srow("When the app starts", "Open a new chat, or the chat you used last", seg("open_at_start", s.open_at_start || "home", [["home", "New chat"], ["last", "Last chat"]])) +
       srow("Send with Enter", "Off: Enter adds a new line and Ctrl+Enter sends", sw("send_with_enter", s.send_with_enter !== false)) +
-      srow("PC control", "Let the model open apps, click and type on this PC when you ask. Esc stops it.", `<button class="switch${s.pc_control ? " on" : ""}" id="g-pc" role="switch" aria-checked="${!!s.pc_control}"></button>`) +
+      (onLinux ? "" : srow("PC control", "Let the model open apps, click and type on this PC when you ask. Esc stops it.", `<button class="switch${s.pc_control ? " on" : ""}" id="g-pc" role="switch" aria-checked="${!!s.pc_control}"></button>`)) +
       srow("Chat list", "Show or hide the chat list next to the icon rail (Ctrl+B)", `<button class="ghost" id="g-pins">Show / hide</button>`) +
       srow("Start-up tips", "Suggested prompts on the home screen when you have no chats", "");
   } else if (sec === "notifications") {
@@ -2246,8 +2259,8 @@ async function renderSettingsSection() {
       srow("Test", "", `<button class="ghost" id="n-test">Send a test in 3 s</button>`);
   } else if (sec === "voice") {
     const voices = speechSynthesis.getVoices();
-    html = head("Voice", "Read aloud uses the voices installed in Windows (offline).") +
-      srow("Voice", voices.length ? `${voices.length} voices installed` : "Voices are still loading. Reopen this page in a moment.",
+    html = head("Voice", onLinux ? "Read aloud and dictation use Windows features." : "Read aloud uses the voices installed in Windows (offline).") +
+      srow("Voice", !hasSpeech ? "Read aloud isn't available on this system." : voices.length ? `${voices.length} voices installed` : "Voices are still loading. Reopen this page in a moment.",
         `<select class="input" data-field="voice_name"><option value="">System default</option>${voices.map((v) => `<option ${v.name === s.voice_name ? "selected" : ""}>${esc(v.name)}</option>`).join("")}</select>`) +
       srow("Speed", "", `<input type="range" min="0.5" max="2" step="0.1" data-range="voice_rate" value="${s.voice_rate || 1}"><span id="vr-val">${(s.voice_rate || 1).toFixed(1)}×</span>`) +
       srow("Try it", "", `<button class="ghost" id="v-test">${icon("speaker")} Play a sample</button>`);
@@ -2302,13 +2315,13 @@ async function renderSettingsSection() {
       srow("Open the projects folder", "", `<button class="ghost" id="w-open">${icon("folder")} Open</button>`);
   } else if (sec === "terminal") {
     html = head("Terminal", "The terminal (Ctrl+`) only runs commands you start. The model never runs anything by itself.") +
-      srow("Shell", "", seg("terminal_shell", s.terminal_shell || "powershell", [["powershell", "PowerShell"], ["cmd", "Command Prompt"]])) +
+      srow("Shell", "", seg("terminal_shell", s.terminal_shell || "powershell", [["powershell", "PowerShell"], ["cmd", onLinux ? "Bash" : "Command Prompt"]])) +
       srow("Start folder", "Where the terminal starts (empty = the project folder). Takes effect next launch.", `<input class="input" data-field="terminal_start" value="${esc(s.terminal_start || "")}" placeholder="${esc(s.project_root)}">`) +
       srow("Open the terminal", "", `<button class="ghost" id="t-open">${icon("terminal")} Open</button>`);
   } else if (sec === "git") {
     const st = await invoke("git_status", { folder: s.project_root });
     html = head("Git & Code Review", "Code Review reads your repository with git (read-only) and asks the model to review the diff.") +
-      srow("git", st.error && st.error.includes("not available") ? "git wasn't found on this PC. Install Git for Windows to use Code Review." : "Installed and working", "") +
+      srow("git", st.error && st.error.includes("not available") ? "git wasn't found on this PC. Install Git to use Code Review." : "Installed and working", "") +
       srow("Default repository", esc(st.is_repo ? `${st.root} (branch ${st.branch || "detached"}, ${st.files.length} changed files)` : "The project folder isn't a git repository"), `<button class="ghost" id="git-open">${icon("code")} Open Code Review</button>`);
   } else if (sec === "plugins") {
     state.plugins = await invoke("list_plugins");

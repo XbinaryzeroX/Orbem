@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub fn server_exe(project_root: &str) -> PathBuf {
-    Path::new(project_root).join("tools").join("llama.cpp").join("bin").join("llama-server.exe")
+    Path::new(project_root).join("tools").join("llama.cpp").join("bin").join(if cfg!(windows) { "llama-server.exe" } else { "llama-server" })
 }
 
 /// "Qwen3.8-27B-Q4_K_M.gguf" -> ("Qwen3.8-27B", "Q4_K_M")
@@ -120,6 +120,10 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
     // Let llama.cpp fit layers to currently free GPU memory, leaving desktop
     // headroom. Bound its extra host prompt cache separately from the KV window.
     cmd.args(["--fit-target", &s.gguf_gpu_margin_mib.to_string(), "--cache-ram", "2048"]);
+    // Newer llama.cpp builds report "offloaded N/M layers" only at this level (see parse_offload).
+    if !cfg!(windows) {
+        cmd.args(["-lv", "4"]);
+    }
     // Slot 0 keeps the conversation and compaction, slot 1 serves helpers.
     cmd.args(["-np", "2", "--kv-unified"]);
     // processed history can be saved to disk and loaded back (see slot_switch)
@@ -354,7 +358,7 @@ mod tests {
 
     #[test]
     fn names_and_offload() {
-        assert_eq!(split_name(r"C:\x\Qwen3.8-27B-Q4_K_M.gguf"), ("Qwen3.8-27B".into(), "Q4_K_M".into()));
+        assert_eq!(split_name(&crate::platform::test_path(r"C:\x\Qwen3.8-27B-Q4_K_M.gguf")), ("Qwen3.8-27B".into(), "Q4_K_M".into()));
         assert_eq!(split_name("granite-4.2-8b-Q6_K.gguf"), ("granite-4.2-8b".into(), "Q6_K".into()));
         assert_eq!(split_name("model.gguf"), ("model".into(), "".into()));
         assert_eq!(parse_offload("load_tensors: offloaded 38/65 layers to GPU\n"), Some((38, 65)));
