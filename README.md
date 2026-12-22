@@ -1,6 +1,6 @@
 # Orbem
 
-Orbem is a local Windows x64 chat and coding app. [Download the latest release](https://github.com/XbinaryzeroX/orbem/releases/latest) or see the [desktop app guide](app/README.md). It also builds and runs on Ubuntu: see [Orbem on Ubuntu](app/LINUX.md).
+Orbem is a local chat and coding app for Windows x64 and Ubuntu 24.04. [Download the latest release](https://github.com/XbinaryzeroX/orbem/releases/latest) or see the [desktop app guide](app/README.md). It also builds and runs on Ubuntu: see [Orbem on Ubuntu](app/LINUX.md).
 
 ## Update Orbem from PowerShell
 
