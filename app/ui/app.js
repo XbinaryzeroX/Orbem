@@ -1123,7 +1123,7 @@ function metaText(m) {
   if (meta.reason === "cancelled") tag = '<span class="tag stopped">stopped</span>';
   if (meta.reason === "length") tag = '<span class="tag stopped">hit max output</span>';
   if (meta.reason === "budget") tag = '<span class="tag stopped">wrapped up at limit</span>';
-  if (meta.reason === "loop") tag = '<span class="tag stopped">paused after repeated requests</span>';
+  if (meta.reason === "loop") tag = '<span class="tag stopped">stopped: going in circles</span>';
   if (meta.compactions) bits.push(`${meta.compactions} compaction${meta.compactions === 1 ? "" : "s"}`);
   if (meta.continuations) bits.push(`${meta.continuations} automatic continuation${meta.continuations === 1 ? "" : "s"}`);
   if (meta.reason === "error") tag = `<span class="tag error" title="${esc(meta.error || "")}">error</span>`;
@@ -3755,6 +3755,12 @@ async function init() {
     const s = state.stream;
     if (!s || s.genId !== e.payload.gen_id) return;
     s.text = e.payload.text;
+    renderStream(false);
+  });
+  await listen("gen-think-replace", (e) => {
+    const s = state.stream;
+    if (!s || s.genId !== e.payload.gen_id) return;
+    s.think = e.payload.text;
     renderStream(false);
   });
   await listen("gen-think", onPiece("think"));

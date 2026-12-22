@@ -12,6 +12,7 @@ mod llama;
 mod markdown;
 mod models;
 mod plugins;
+mod repeat;
 mod settings;
 mod web;
 mod docs;

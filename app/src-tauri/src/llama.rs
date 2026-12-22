@@ -322,6 +322,10 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             unchecked: false,
             note: String::new(),
             put_off: false,
+            loops: 0,
+            shake: false,
+            no_think: false,
+            smooth: 0,
         };
         let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control { crate::agent::Tools::Chat } else { crate::agent::Tools::None };
         let result = crate::agent::run_reply(&mut run, msgs, kind);
@@ -331,7 +335,7 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
         let cancelled = flag.load(Ordering::SeqCst);
         let error = result.err().filter(|_| !cancelled);
         let reason = if cancelled { "cancelled" } else if run.length_hit { "length" }
-            else if error.is_some() { "error" } else if run.calls.looped() { "loop" }
+            else if error.is_some() { "error" } else if run.calls.looped() || run.loops >= crate::repeat::MOST { "loop" }
             else if run.closing { "budget" } else { "eos" };
         if !companion && run.n_prompt > 4_000 {
             let (eng, conv) = (Arc::clone(&engine), conv_id.clone());

@@ -433,6 +433,21 @@ impl Engine {
                     let _ = self.app.emit("gen-replace", payload);
                 }
             }
+            // the model went round in circles: take the repeated end away again
+            "trim" => {
+                if let Some(a) = g.active.as_mut().filter(|a| Some(&a.gen_id) == id.as_ref()) {
+                    let think = v["think"] == true;
+                    let buf = if think { &mut a.think } else { &mut a.buf };
+                    let mut keep = buf.len().saturating_sub(v["cut"].as_u64().unwrap_or(0) as usize);
+                    while !buf.is_char_boundary(keep) {
+                        keep -= 1;
+                    }
+                    buf.truncate(keep);
+                    let text = buf.clone();
+                    let payload = TokenEvent { conversation_id: &a.conversation_id, gen_id: &a.gen_id, text: &text };
+                    let _ = self.app.emit(if think { "gen-think-replace" } else { "gen-replace" }, payload);
+                }
+            }
             "mid-summary" => {
                 if let Some(a) = g.active.as_mut().filter(|a| Some(&a.gen_id) == id.as_ref()) {
                     a.meta["mid_summary"] = json!({

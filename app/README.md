@@ -95,6 +95,9 @@ fails with a clear message.
 - **Talk to it while it works** (llama.cpp models): Enter sends a message into the running reply. It stops thinking or writing,
   answers or changes course, then carries on; a running command finishes first. Alt+Enter waits until the reply is done.
   The status line says what it is doing in at most 10 words.
+- **Loops are stopped** (llama.cpp models): when the model keeps writing the same thoughts, in its answer, its thinking or a
+  file, Orbem stops it, removes the repeats and has it check something concrete with more varied word choice. After four
+  loops in one reply it stops and tells you what it knows and what it needs.
 - **In every chat:** `@` attaches a file from the chat's folder, and **Branch**
   continues from an earlier reply in a new chat (a Code chat without a project gets a copy of its files).
 - **Look: "Mono glass".** The UI is black and white only. The window is transparent, and Windows 11's **Acrylic**

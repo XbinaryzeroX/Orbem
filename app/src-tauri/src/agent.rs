@@ -898,6 +898,12 @@ pub struct Run<'a> {
     pub note: String,
     /// the last approval was put off by a message from the user
     pub put_off: bool,
+    /// times it went round in circles in this reply (see repeat.rs), and good steps since
+    pub loops: u32,
+    pub smooth: u32,
+    /// next step: more varied word choice, and no thinking if that is where it got stuck
+    pub shake: bool,
+    pub no_think: bool,
 }
 
 struct Step {
@@ -906,6 +912,8 @@ struct Step {
     interrupted: bool,
     /// cut short because the user sent a message
     noted: bool,
+    /// cut short because it was repeating itself; `text` ends where that began
+    stuck: bool,
 }
 
 impl Run<'_> {
@@ -1019,7 +1027,7 @@ impl Run<'_> {
             return Err("remaining tokens are reserved for the main reply".into());
         }
         self.closing |= finish;
-        let thinking = self.thinking && !self.closing;
+        let thinking = self.thinking && !self.closing && !self.no_think;
         let (temp, top_p) = sampling(self.s.temperature, thinking);
         let mut body = json!({
             "messages": msgs,
@@ -1036,6 +1044,15 @@ impl Run<'_> {
             "stream_options": {"include_usage": true},
             "chat_template_kwargs": {"enable_thinking": thinking},
         });
+        if self.shake {
+            // out of the rut: other words become likelier than the ones just used. Mild, so exact copies
+            // of code and paths still come out right.
+            body["temperature"] = json!(temp.max(0.9));
+            body["top_p"] = json!(0.95);
+            body["min_p"] = json!(0.05);
+            body["presence_penalty"] = json!(0.6);
+            body["repeat_last_n"] = json!(512);
+        }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
             if self.closing {
@@ -1044,7 +1061,9 @@ impl Run<'_> {
                     "content":"Finish now without calling tools. Give a concise update on completed changes, checks and remaining work. Only claim actions confirmed by tool results."}));
             }
         }
-        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false };
+        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false, stuck: false };
+        let mut watch = (crate::repeat::Watch::new(Some(crate::repeat::ANSWER)), crate::repeat::Watch::new(Some(crate::repeat::THINKING)), crate::repeat::Watch::new(None));
+        let (mut thought, mut cut_thought) = (0, None);
         let mut truncated = false;
         let mut calls: Vec<(String, String, String)> = vec![];
         let listens = think_to_chat && !self.closing;
@@ -1133,6 +1152,23 @@ impl Run<'_> {
                     }
                 }
             }
+            // going round in circles: stop here, and keep only what came before that
+            if let Some(keep) = d["reasoning_content"].as_str().and_then(|t| { thought += t.len(); watch.1.push(t) }) {
+                cut_thought = Some(thought - keep);
+                return Err(STUCK.into());
+            }
+            if let Some(keep) = d["content"].as_str().and_then(|t| watch.0.push(t)) {
+                if think_to_chat {
+                    self.emit(json!({"ev": "trim", "id": self.gen_id, "cut": step.text.len() - keep}));
+                }
+                step.text.truncate(keep);
+                return Err(STUCK.into());
+            }
+            for c in d["tool_calls"].as_array().into_iter().flatten() {
+                if c["function"]["arguments"].as_str().and_then(|a| watch.2.push(a)).is_some() {
+                    return Err(STUCK.into());
+                }
+            }
             // the user wrote something: hear them now, unless a tool call is already on its way
             if listens && calls.is_empty() && prompt.is_null() && has_notes(self.gen_id) {
                 return Err(NOTED.into());
@@ -1143,7 +1179,27 @@ impl Run<'_> {
             step.noted = true;
             return Ok(step);
         }
+        if received.as_ref().is_err_and(|e| e == STUCK) {
+            self.engine.log_line(&format!("[orbem] stopped a loop in the model's {} (number {} in this reply)",
+                if cut_thought.is_some() { "thinking" } else if calls.is_empty() { "answer" } else { "tool call" }, self.loops + 1));
+            if let Some(cut) = cut_thought.filter(|_| think_to_chat) {
+                self.emit(json!({"ev": "trim", "id": self.gen_id, "think": true, "cut": cut}));
+            }
+            self.loops += 1;
+            self.smooth = 0;
+            self.shake = true;
+            self.no_think = cut_thought.is_some();
+            step.stuck = true;
+            return Ok(step);
+        }
         received?;
+        // back on track: normal settings again, and old loops are forgiven after a while
+        self.shake = false;
+        self.no_think = false;
+        self.smooth += 1;
+        if self.smooth >= 6 && self.loops < crate::repeat::MOST {
+            self.loops = 0;
+        }
         // Never run partial arguments, including an apparently complete call
         // followed by a truncated second call or an interrupted usage frame.
         if !counted {
@@ -1434,6 +1490,17 @@ impl Run<'_> {
                 Ok(s) => s,
                 Err(e) => return format!("The helper stopped: {e}"),
             };
+            if step.stuck {
+                if self.loops >= crate::repeat::MOST {
+                    self.loops = 0; // the main model gets its own chances
+                    return format!("The helper went round in circles and was stopped. Its last notes:\n{}", cap(step.text));
+                }
+                if !step.text.trim().is_empty() {
+                    msgs.push(json!({"role": "assistant", "content": step.text}));
+                }
+                push_user(&mut msgs, crate::repeat::nudge(self.loops, true).into());
+                continue;
+            }
             if step.calls.is_empty() {
                 report = step.text;
                 break;
@@ -1574,6 +1641,7 @@ fn push_shots(msgs: &mut Vec<Value>, shots: Vec<String>) {
 }
 
 const NOTED: &str = "the user sent a message";
+const STUCK: &str = "the model was repeating itself";
 
 const CARRY_ON: &str = "Now carry on with the task where you left off. If it is already complete, or I asked you to stop, say so in one short sentence.";
 
@@ -1585,6 +1653,7 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
     let (mut checks, mut reminded, mut compactions) = (0, false, 0);
     // after a message mid-work: the task may still need finishing; and whether the user said stop
     let (mut carry_on, mut stop) = (false, false);
+    let mut said: Vec<String> = vec![];   // what it announced before each round of tool calls
     for _ in 0..MAX_STEPS {
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
@@ -1616,6 +1685,20 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
         let step = run.stream(&msgs, &tools, &mut |r, t| r.emit(json!({"ev": "token", "id": gid, "text": t})), true)?;
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        if step.stuck {
+            if run.closing {
+                return Ok(()); // even the closing words went in circles: what is there has to do
+            }
+            if !step.text.trim().is_empty() {
+                msgs.push(json!({"role": "assistant", "content": step.text}));
+            }
+            let last = run.loops >= crate::repeat::MOST;
+            run.closing |= last;
+            run.emit(json!({"ev": "token", "id": gid, "text": if last { "\n\n_(Orbem: still going in circles, so it's stopping to tell you where it stands.)_\n\n" }
+                else { "\n\n_(Orbem: it was repeating itself, so it's trying something else.)_\n\n" }}));
+            push_user(&mut msgs, if last { crate::repeat::GIVE_UP } else { crate::repeat::nudge(run.loops, !tools.is_empty()) }.into());
+            continue;
         }
         if step.noted {
             if !step.text.trim().is_empty() {
@@ -1696,6 +1779,19 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
         for (id, name, args) in &step.calls {
             let r = run.guarded_call(id, name, args, None)?;
             msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
+        }
+        // circles across steps: the same announcement again and again, each time with another tool call
+        let words = crate::repeat::plain(&step.text);
+        if words.split(' ').count() >= 5 {
+            let times = 1 + said.iter().rev().take(12).filter(|s| **s == words).count();
+            said.push(words);
+            if times >= 4 {
+                run.shake = true;
+                if let Some(m) = msgs.last_mut().filter(|m| m["role"] == "tool") {
+                    m["content"] = json!(format!("{}\n\n[You have announced the same step {times} times. If each one brought something new, go on. If not, this \
+                        way doesn't work: do something you have not tried yet, or tell the user what blocks you.]", m["content"].as_str().unwrap_or("")));
+                }
+            }
         }
         // long work: show the model its own list again (at the end, so the prompt cache stays valid)
         if run.plan.open() > 0 && (run.calls.count >= run.plan_at + 8 || run.work.compactions > compactions) {
