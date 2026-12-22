@@ -2529,6 +2529,7 @@ dependencies = [
  "pdf-extract",
  "png",
  "pulldown-cmark",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

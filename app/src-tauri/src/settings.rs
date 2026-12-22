@@ -116,6 +116,10 @@ pub struct Settings {
     pub mcp_servers: Vec<crate::mcp::McpServer>,
     /// Extra folders with GGUF models (besides the project's .cache\\gguf and %USERPROFILE%\\AI-Models).
     pub model_dirs: Vec<String>,
+    /// "Always allow" rules by folder, and the check command run after the agent changes files there (/check).
+    /// Changed only through their own commands, never by the settings page.
+    pub allow_rules: std::collections::BTreeMap<String, Vec<String>>,
+    pub check_commands: std::collections::BTreeMap<String, String>,
     /// PC control: the model may open apps, click and type on this PC (off until you switch it on).
     pub pc_control: bool,
 }
@@ -158,6 +162,8 @@ impl Default for Settings {
             memory: true,
             mcp_servers: vec![],
             model_dirs: vec![],
+            allow_rules: Default::default(),
+            check_commands: Default::default(),
             pc_control: false,
             effort: "medium".into(),
             enabled_plugins: vec![],

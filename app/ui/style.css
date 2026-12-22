@@ -1126,3 +1126,28 @@ html[data-platform=linux] [hidden] { display: none !important; }
 /* without blur, things that open over other text need a solid background */
 html[data-platform=linux] :is(.popover, .menu, .menu-tip, dialog, .usage-pop, .toast, .slash-menu) { --glass: #161616; --glass-fill: #161616; background-color: #161616 !important; }
 html[data-platform=linux][data-theme=light] :is(.popover, .menu, .menu-tip, dialog, .usage-pop, .toast, .slash-menu) { --glass: #fdfdfd; --glass-fill: #fdfdfd; background-color: #fdfdfd !important; }
+
+/* task list, questions, queued messages, background commands */
+.task-card { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
+.task-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.task-head svg { width: 15px; height: 15px; }
+.task-head span { margin-left: auto; color: var(--muted); font-size: 12px; }
+.task-card ul { list-style: none; margin: 8px 0 2px; padding: 0; display: grid; gap: 5px; }
+.task-card li { display: flex; gap: 9px; align-items: flex-start; margin: 0; font-size: 13.5px; }
+.task-card li i { flex: none; width: 15px; height: 15px; margin-top: 3px; border: 1.5px solid var(--faint); border-radius: 50%; display: grid; place-items: center; }
+.task-card li i svg { width: 11px; height: 11px; }
+.task-card .t-now { font-weight: 600; }
+.task-card .t-now i { border-color: var(--text); box-shadow: inset 0 0 0 3px var(--surface2), inset 0 0 0 9px var(--text); }
+.task-card .t-done { color: var(--muted); }
+.ask-card { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--text); border-radius: 12px; display: grid; gap: 10px; background: var(--surface2); }
+.ask-card.answered { border-color: var(--line); gap: 3px; }
+.ask-card.answered span { color: var(--muted); }
+.ask-opts, .ask-own { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-own .input { flex: 1; min-width: 160px; }
+.tool-job { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.tool-job[hidden], .queue-list[hidden] { display: none; }
+.tool-job span { flex: 1; }
+.queue-list { display: grid; gap: 4px; max-width: 760px; margin: 0 auto 6px; }
+.queued { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; background: var(--surface2); }
+.q-tag { flex: none; font-size: 11px; color: var(--muted); }
+.q-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

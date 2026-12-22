@@ -15,6 +15,7 @@ tauri-build = "2"
 [dependencies]
 pdf-extract = "0.12.1"
 png = "0.18"
+regex = "1"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

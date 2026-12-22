@@ -60,6 +60,7 @@ const ICONS = {
   image: '<path d="M6.75 5L17.25 5C19.44 5 20.5 6.06 20.5 8.25L20.5 15.75C20.5 17.94 19.44 19 17.25 19L6.75 19C4.56 19 3.5 17.94 3.5 15.75L3.5 8.25C3.5 6.06 4.56 5 6.75 5Z"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-5-5-9 8"/>',
   brain: '<path d="M12 5a3 3 0 0 0-5.6-1.5A3 3 0 0 0 4 8a3 3 0 0 0 0 5 3 3 0 0 0 2.5 4.5A3 3 0 0 0 12 19zM12 5a3 3 0 0 1 5.6-1.5A3 3 0 0 1 20 8a3 3 0 0 1 0 5 3 3 0 0 1-2.5 4.5A3 3 0 0 1 12 19z"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  branch: '<circle cx="7" cy="5.5" r="2"/><circle cx="7" cy="18.5" r="2"/><circle cx="17" cy="8.5" r="2"/><path d="M7 7.5v9M17 10.5c0 3.5-10 2-10 6"/>',
   back: '<path d="m14 6-6 6 6 6"/>',
   fwd: '<path d="m10 6 6 6-6 6"/>',
   terminal: '<path d="M5.6 4.5L18.4 4.5C20.16 4.5 21 5.34 21 7.1L21 16.9C21 18.66 20.16 19.5 18.4 19.5L5.6 19.5C3.84 19.5 3 18.66 3 16.9L3 7.1C3 5.34 3.84 4.5 5.6 4.5Z"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4.5"/>',
@@ -604,6 +605,8 @@ async function openConversation(id) {
   await renderMessages();
   ui.messages.scrollTop = ui.messages.scrollHeight;
   ui.input.focus();
+  renderQueue();
+  flushQueue();
 }
 
 // ---------------------------------------------------------------- home controls (project + recent)
@@ -941,6 +944,8 @@ const BUILTIN_COMMANDS = () => [
   { slash: "compact", kind: "built-in", argument_hint: "[what to focus on]", description: "Summarize this chat so far to free up the context window; the work continues from the summary" },
   { slash: "image", kind: "built-in", argument_hint: "<description> [x2-x4]", description: "Make a picture with SDXL-Turbo on your GPU (the chat model pauses meanwhile if memory is tight)" },
   { slash: "research", kind: "built-in", argument_hint: "<question>", description: "Deep Research: plan, search and read many sources with helpers, then write a cited report (takes several minutes)" },
+  { slash: "check", kind: "built-in", argument_hint: "[command|off]", description: "Orbem Code: run this command after every change to the project's files (tests, a build) and fix what fails, e.g. /check npm test" },
+  { slash: "init", kind: "built-in", argument_hint: "", description: "Orbem Code: study this project and write an AGENTS.md that every chat in it reads" },
   { slash: "autocompact", kind: "built-in", argument_hint: "[on|off]", description: `Compact automatically when a chat is ${compactPercent()}% full (now ${state.settings.auto_compact === false ? "off" : "on"})` },
 ];
 async function compactNow(focus, auto) {
@@ -1153,11 +1158,15 @@ function assistantShell() {
 const TOOL_LABEL = { list_files: ["Listed", "folder"], read_file: ["Read", "file"], search_files: ["Searched", "search"],
   write_file: ["Wrote", "file"], edit_file: ["Edited", "pencil"], run_command: ["Ran", "terminal"], spawn_subagent: ["Helper agent", "user"],
   canvas: ["Canvas", "pencil"], web_search: ["Searched the web", "globe"], read_page: ["Read", "globe"], remember: ["Saved to memory", "brain"],
+  find_files: ["Found files", "search"], check_command: ["Checked on", "terminal"], ask_user: ["Asked you", "info"], run_check: ["Your check", "checkSquare"],
   pc_windows: ["Listed open windows", "cpu"], pc_open: ["Opened", "cpu"], pc_look: ["Looked at", "search"], pc_click: ["Clicked", "cpu"],
   pc_type: ["Typed", "keyboard"], pc_keys: ["Pressed", "keyboard"], pc_scroll: ["Scrolled", "cpu"] };
 function toolSummary(t) {
   const a = t.args || {};
-  if (t.name === "run_command") return a.command;
+  if (t.name === "run_command" || t.name === "run_check") return a.command;
+  if (t.name === "find_files") return a.pattern;
+  if (t.name === "check_command") return `background command ${a.id || ""}`;
+  if (t.name === "ask_user") return a.question;
   if (/^pc_/.test(t.name || "")) {
     const win = /Window: "(.*?)" \(/.exec(t.result || ""), hit = /^Clicked "(.*?)"\./.exec(t.result || "");
     return { pc_windows: "", pc_open: a.target, pc_look: win ? win[1] : "the window", pc_click: hit ? hit[1] : a.element ? `item ${a.element}` : `${a.x}, ${a.y}`,
@@ -1177,7 +1186,31 @@ function inactiveToolLabel(t) {
   if (t.status === "skipped" || t.status === "denied") return "Skipped " + (t.name || "tool").replaceAll("_", " ");
   return "";
 }
+// the model's task list: one card, always its newest state
+function taskCard(t, all) {
+  const newest = [...(all || [])].reverse().find((c) => c.name === "update_tasks" && c.status === "done");
+  if (newest !== t) return "";
+  const list = (Array.isArray(t.args?.tasks) ? t.args.tasks : []).map((x) => typeof x === "string" ? { task: x } : x || {});
+  const st = (x) => /^(done|complete|finish)/i.test(x.status || "") ? "done" : /progress|doing|active|current/i.test(x.status || "") ? "now" : "open";
+  const done = list.filter((x) => st(x) === "done").length;
+  return `<div class="task-card" role="group" aria-label="Task list"><div class="task-head">${icon("checkSquare")}<b>Tasks</b><span>${done} of ${list.length} done</span></div><ul>` +
+    list.map((x) => `<li class="t-${st(x)}"><i aria-hidden="true">${st(x) === "done" ? icon("check") : ""}</i><span>${esc(x.task || x.text || x.title || "")}</span></li>`).join("") + "</ul></div>";
+}
+// a question from the model: pick an answer or type one
+function askCard(t) {
+  const a = t.args || {};
+  if (t.status !== "waiting") {
+    const said = /^The user answered: ([\s\S]*)$/.exec(t.result || "");
+    return `<div class="ask-card answered"><b>${esc(a.question || "")}</b><span>${said ? esc(said[1]) : "Skipped"}</span></div>`;
+  }
+  const opts = (Array.isArray(a.options) ? a.options : []).slice(0, 6);
+  return `<div class="ask-card" data-ask="${esc(t.id)}"><b>${esc(a.question || "")}</b>
+    <div class="ask-opts">${opts.map((o) => `<button class="ghost sm" data-answer="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+    <div class="ask-own"><input class="input" placeholder="Or type your answer" aria-label="Your answer"><button class="primary sm" data-own>Answer</button><button class="ghost sm" data-skip>Let Orbem decide</button></div></div>`;
+}
 function toolCard(t, all) {
+  if (t.name === "update_tasks") return taskCard(t, all);
+  if (t.name === "ask_user") return askCard(t);
   const mcpName = /^mcp__(.+?)__(.+)$/.exec(t.name || "");
   const [verb, ic] = TOOL_LABEL[t.name] || (mcpName ? [`${mcpName[1]} · ${mcpName[2].replace(/_/g, " ")}`, "plug"] : [t.name, "plug"]);
   const st = t.status || "running", a = t.args || {};
@@ -1190,14 +1223,16 @@ function toolCard(t, all) {
     t.progress && st === "running" ? `<div class="tool-progress">${esc(t.progress)}</div>` : "",
     t.result ? `<pre class="tool-io">${esc(t.result)}</pre>` : "",
   ].join("");
-  const open = st === "waiting" || (t.name === "spawn_subagent" && st === "running");
+  const open = st === "waiting" || (t.name === "spawn_subagent" && st === "running") || (t.name === "run_check" && st === "error");
+  const job = /^Started background command (\w{6})/.exec(t.result || "");
   if (t.name === "canvas" && st === "done") {   // a canvas is a card you open, not a log entry
     return `<button class="canvas-card" data-canvas="${esc(a.title || "")}">${icon("pencil")}<span><b>${esc(a.title || "Canvas")}</b><small>${a.kind === "code" ? esc(a.language || "code") : "document"} · open in canvas</small></span></button>`;
   }
   return `<div class="tool-card st-${esc(st)}" data-call="${esc(t.id)}"><details${open ? " open" : ""}>
     <summary>${icon(ic)}<b>${esc(inactiveToolLabel(t) || verb)}</b><code>${esc(String(toolSummary(t) || "").slice(0, 160))}</code><span class="tool-st">${esc(stText)}</span></summary>${body}</details>
     ${st === "waiting" ? `<div class="tool-ask"><span>${t.ask ? esc(t.ask) : t.name === "run_command" ? "Run this command?" : mcpName ? "Allow this connector action?" : "Make this change?"}</span>
-      <button class="primary sm" data-allow="${esc(t.id)}">Allow</button><button class="ghost sm" data-deny="${esc(t.id)}">Deny</button></div>` : ""}</div>`;
+      <button class="primary sm" data-allow="${esc(t.id)}">Allow</button>${t.always ? `<button class="ghost sm" data-allow="${esc(t.id)}" data-always title="Don't ask again in this folder for: ${esc(t.always)}">Always allow</button>` : ""}<button class="ghost sm" data-deny="${esc(t.id)}">Deny</button></div>` : ""}
+    ${job ? `<div class="tool-job" data-job="${job[1]}" hidden><span>Running in the background</span><button class="ghost sm" data-stopjob="${job[1]}">Stop</button></div>` : ""}</div>`;
 }
 // tools sit at UTF-16 offsets into the reply text (JavaScript strings are UTF-16 too)
 async function renderAgentBody(body, text, tools, live = null) {
@@ -1226,7 +1261,11 @@ async function renderAgentBody(body, text, tools, live = null) {
   }
   if (live) {
     const open = [...body.querySelectorAll(".tool-card > details[open]")].map(d => d.parentNode.dataset.call);
+    const typed = $(".ask-card[data-ask] input", body), draft = typed && { v: typed.value, focus: document.activeElement === typed };
     body.innerHTML = parts.join("");
+    const again = draft && $(".ask-card[data-ask] input", body);
+    if (again) { again.value = draft.v; if (draft.focus) again.focus(); }
+    refreshJobs();
     for (const card of body.querySelectorAll(".tool-card")) {
       if (open.includes(card.dataset.call)) $("details", card).open = true;
     }
@@ -1241,12 +1280,41 @@ async function renderAgentBody(body, text, tools, live = null) {
   body.innerHTML = parts.join("");
 }
 ui.messages.addEventListener("click", async (e) => {
+  const ask = e.target.closest(".ask-card[data-ask]");
+  if (ask) {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const own = $("input", ask).value.trim();
+    if ("own" in b.dataset && !own) return $("input", ask).focus();
+    return answerQuestion(ask, "skip" in b.dataset ? "" : "own" in b.dataset ? own : b.dataset.answer);
+  }
+  const sj = e.target.closest("[data-stopjob]");
+  if (sj) {
+    sj.disabled = true;
+    await invoke("stop_job", { id: sj.dataset.stopjob }).catch((err) => showNote(errText(err), true));
+    return refreshJobs();
+  }
   const b = e.target.closest("[data-allow],[data-deny]");
   if (!b) return;
-  const id = b.dataset.allow || b.dataset.deny;
+  const id = b.dataset.allow || b.dataset.deny, always = "always" in b.dataset;
   b.closest(".tool-ask").innerHTML = "<span>…</span>";
-  await invoke("agent_decide", { callId: id, allow: !!b.dataset.allow }).catch((err) => showNote(errText(err), true));
+  await invoke("agent_decide", { callId: id, allow: !!b.dataset.allow, always }).catch((err) => showNote(errText(err), true));
 });
+ui.messages.addEventListener("keydown", (e) => {
+  const ask = e.target.closest(".ask-card[data-ask]");
+  if (ask && e.key === "Enter" && e.target.matches("input") && !e.isComposing && e.target.value.trim()) { e.preventDefault(); answerQuestion(ask, e.target.value.trim()); }
+});
+async function answerQuestion(card, text) {
+  card.querySelectorAll("button, input").forEach((x) => (x.disabled = true));
+  await invoke("agent_decide", { callId: card.dataset.ask, allow: false, text }).catch((err) => showNote(errText(err), true));
+}
+// Stop buttons only show for background commands that still run
+async function refreshJobs() {
+  const cards = [...ui.messages.querySelectorAll("[data-job]")];
+  if (!cards.length) return;
+  const live = await invoke("running_jobs").catch(() => []);
+  cards.forEach((c) => (c.hidden = !live.includes(c.dataset.job)));
+}
 // a web page the agent wrote: show it in the live preview
 async function previewAgentFile(convId, path) {
   try {
@@ -1306,6 +1374,7 @@ function renderAssistantActions(el) {
     <button class="act${fb === -1 ? " on" : ""}" data-a="down" title="Bad response">${icon("thumbDown")}</button>
     <button class="act${state.speakingId === m.id ? " on" : ""}" data-a="speak" title="Read aloud">${icon("speaker")}</button>
     <button class="act regen-act" data-a="regen" title="Regenerate">${icon("regen")}</button>
+    <button class="act" data-a="branch" title="Branch: continue from here in a new chat">${icon("branch")}</button>
     ${canContinue(m.meta) ? '<button class="act continue-act" data-a="continue" title="Keep completed work and resume in a new turn">Continue</button>' : ""}
     ${m.meta && m.meta.checkpoint ? (m.meta.undone
       ? `<span class="undo-done" title="This reply's file changes were undone">${icon("regen")} Changes undone</span>`
@@ -1327,6 +1396,7 @@ async function renderMessages() {
   markLast();
   updateComposer();
   renderCtxMeter();
+  refreshJobs();
 }
 
 // Only the last reply can be regenerated; a trailing user message with no reply gets a retry button.
@@ -1360,6 +1430,16 @@ ui.messages.addEventListener("click", async (e) => {
     case "copy": return copyText(m.content, btn);
     case "edit": return startEdit(el);
     case "regen": return regenerate();
+    case "branch": {
+      btn.disabled = true;
+      try {
+        const r = await invoke("branch_conversation", { conversationId: state.current, messageId: m.id });
+        await loadConvs();
+        await openConversation(r.conversation.id);
+        showNote(r.note || "This is a new chat that continues from here. The original stays as it was.");
+      } catch (err) { showNote(errText(err), true); btn.disabled = false; }
+      return;
+    }
     case "continue": {
       if (state.stream || state.compacting || state.msgs.at(-1)?.id !== m.id) return;
       if (ui.input.value.trim() || state.attachments.length || state.items.length) {
@@ -1617,10 +1697,51 @@ selQuote.addEventListener("click", (e) => {
 // ---- slash menu: /plugin:command, /plugin:skill, /plugin:agent
 const slashMenu = $("#slash-menu");
 let slashSel = 0, slashMatches = [];
+// ---- @file: attach a file from the chat's folder
+const chatRef = () => ({ conversationId: state.current || null, projectId: state.current ? null : state.currentProject || null });
+const atFiles = { key: "", list: [], at: 0 };
+const atWord = () => /(?:^|\s)@([^\s@]*)$/.exec(ui.input.value.slice(0, ui.input.selectionStart));
+async function updateAt() {
+  const m = atWord();
+  if (!m || !(state.current || state.currentProject)) return false;
+  const key = `${state.current}|${state.currentProject}`;
+  if (atFiles.key !== key || performance.now() - atFiles.at > 15000) {
+    atFiles.list = await invoke("project_files", chatRef()).catch(() => []);
+    atFiles.key = key; atFiles.at = performance.now();
+    if (atWord()?.[1] !== m[1]) return true;   // typed on meanwhile: a newer call draws the menu
+  }
+  if (!atFiles.list.length) return false;
+  const q = m[1].toLowerCase(), name = (p) => p.slice(p.lastIndexOf("/") + 1).toLowerCase();
+  const rank = (p) => name(p).startsWith(q) ? 0 : name(p).includes(q) ? 1 : p.toLowerCase().includes(q) ? 2 : 9;
+  slashMatches = atFiles.list.map((p) => [rank(p), p]).filter((x) => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1].length - b[1].length)
+    .slice(0, 40).map(([, p]) => ({ file: p }));
+  if (!slashMatches.length) return false;
+  slashSel = Math.min(slashSel, slashMatches.length - 1);
+  slashMenu.innerHTML = slashMatches.map((i, k) => `<button data-k="${k}" class="${k === slashSel ? "sel" : ""}"><span class="sn">${esc(i.file)}</span><span class="sk">file</span></button>`).join("");
+  slashMenu.hidden = false;
+  return true;
+}
+async function pickFile(path) {
+  slashMenu.hidden = true;
+  const m = atWord();
+  if (m) {
+    const end = ui.input.selectionStart, start = end - m[1].length - 1;
+    ui.input.setRangeText(path + " ", start, end, "end");
+    autosize();
+  }
+  ui.input.focus();
+  if (state.attachments.some((a) => a.name === path)) return;
+  if (state.attachments.length >= 10) { showNote("At most 10 files per message.", true); return; }
+  try {
+    const text = await invoke("read_project_file", { ...chatRef(), path });
+    state.attachments.push({ name: path, text });
+    renderAttachments();
+  } catch (err) { showNote(errText(err), true); }
+}
 function updateSlash() {
   const v = ui.input.value;
   const m = /^\/(\S*)$/.exec(v);
-  if (!m) { slashMenu.hidden = true; return; }
+  if (!m) { slashMatches = []; slashMenu.hidden = true; updateAt(); return; }
   const q = m[1].toLowerCase();
   const all = [...BUILTIN_COMMANDS(), ...enabledItems()];
   slashMatches = all.filter((i) => i.slash.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)).slice(0, 60);
@@ -1634,6 +1755,7 @@ function updateSlash() {
 function pickSlash(k) {
   const it = slashMatches[k];
   if (!it) return;
+  if (it.file) return pickFile(it.file);
   slashMenu.hidden = true;
   if (it.kind === "command" || it.kind === "built-in") {
     ui.input.value = `/${it.slash} `;
@@ -1661,7 +1783,7 @@ ui.input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); slashMenu.hidden = true; return; }
   }
   const enterSends = state.settings.send_with_enter !== false;
-  if (e.key === "Enter" && !e.isComposing && (enterSends ? !e.shiftKey : e.ctrlKey)) { e.preventDefault(); if (!state.stream) send(); }
+  if (e.key === "Enter" && !e.isComposing && (enterSends ? !e.shiftKey : e.ctrlKey)) { e.preventDefault(); if (state.stream) queueMessage(); else send(); }
   if (e.key === "ArrowUp" && !ui.input.value && !state.stream) {          // edit your last message
     const lastUser = [...ui.messages.querySelectorAll(".msg.user")].pop();
     if (lastUser) { e.preventDefault(); startEdit(lastUser); }
@@ -1674,7 +1796,7 @@ function updateComposer() {
   ui.send.disabled = !!state.compacting;
   ui.send.classList.toggle("stop", busy);
   ui.send.title = busy ? "Stop (Esc)" : "Send (Enter)";
-  if (state.view === "chat" && state.current) ui.input.placeholder = "Reply to Orbem…";
+  if (state.view === "chat" && state.current) ui.input.placeholder = busy ? "Type your next message: Enter queues it until this reply is done" : "Reply to Orbem…";
 }
 $("#starters").addEventListener("click", (e) => {
   const b = e.target.closest("[data-starter]");
@@ -1684,32 +1806,105 @@ $("#starters").addEventListener("click", (e) => {
 });
 
 // ---------------------------------------------------------------- send / stream / stop / regenerate
-async function send() {
+// ---- queue: messages typed during a reply are sent, in order, when it's done
+state.queue = [];   // { convId, text, attachments, items }
+function queueMessage() {
   const text = ui.input.value;
   if (!text.trim() && !state.attachments.length && !state.items.length) return;
-  if (state.compacting) return;
+  if (/^\/check(\s|$)/.test(text.trim())) return void send();   // needs no model: takes effect at once
+  if (state.stream.convId !== state.current) { showNote("Orbem is still replying in another chat. Send this when it's done.", true); return; }
+  state.queue.push({ convId: state.current, text, attachments: state.attachments, items: state.items });
+  ui.input.value = ""; state.attachments = []; state.items = [];
+  autosize(); slashMenu.hidden = true; renderAttachments(); renderQueue();
+}
+function renderQueue() {
+  const box = $("#queue-list"), mine = state.queue.filter((q) => q.convId === state.current);
+  box.hidden = !mine.length;
+  box.innerHTML = mine.map((q) => `<div class="queued"><span class="q-tag">Next</span><span class="q-text">${esc(q.text.trim() || q.attachments.map((a) => a.name).join(", ") || "/" + q.items[0]?.slash)}</span>
+    <button class="icon-btn mini" data-q="${state.queue.indexOf(q)}" title="Take back to edit" aria-label="Take back to edit">${icon("pencil")}</button>
+    <button class="icon-btn mini" data-qx="${state.queue.indexOf(q)}" title="Remove" aria-label="Remove">${icon("x")}</button></div>`).join("");
+}
+$("#queue-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-q],[data-qx]");
+  if (!b) return;
+  const [q] = state.queue.splice(Number(b.dataset.q ?? b.dataset.qx), 1);
+  if (b.dataset.q !== undefined) unqueue([q]);
+  renderQueue();
+});
+/// Back into the message box, in front of whatever is being typed there.
+function unqueue(list) {
+  if (!list.length) return;
+  ui.input.value = [...list.map((q) => q.text), ui.input.value].filter((t) => t.trim()).join("\n\n");
+  state.attachments = [...list.flatMap((q) => q.attachments), ...state.attachments].slice(0, 10);
+  for (const i of list.flatMap((q) => q.items)) if (!state.items.some((x) => x.slash === i.slash)) state.items.push(i);
+  autosize(); renderAttachments(); ui.input.focus();
+}
+function restoreQueue(convId) {
+  const mine = state.queue.filter((q) => q.convId === convId);
+  if (!mine.length || state.current !== convId) return;
+  state.queue = state.queue.filter((q) => q.convId !== convId);
+  unqueue(mine); renderQueue();
+}
+async function flushQueue() {
+  if (state.stream || state.compacting || state.view !== "chat") return;
+  const i = state.queue.findIndex((q) => q.convId === state.current);
+  if (i < 0) return;
+  const [q] = state.queue.splice(i, 1);
+  renderQueue();
+  if (!(await send(q))) { unqueue([q]); return; }
+  if (!state.stream) flushQueue();   // a command like /check starts no reply: go on with the next message
+}
+
+const INIT_PROMPT = "Study this project and write an AGENTS.md file in its main folder for AI coding agents working here. Read the existing docs, " +
+  "the build files and a few central source files first. Cover, in under 80 lines: what the project is; the main folders and what belongs where; the exact commands to " +
+  "install, build, run and test it (only commands you found in the project or tried); and the code conventions that are really followed. " +
+  "If AGENTS.md or CLAUDE.md exists already, improve it instead of starting over. Leave out anything you did not verify.";
+async function setCheck(arg) {
+  if (state.page !== "code") { showNote("/check works in Orbem Code.", true); return false; }
+  const off = /^(off|none|stop)$/i.test(arg);
+  try {
+    const r = await invoke("project_check", { ...chatRef(), command: arg ? (off ? "" : arg) : null });
+    showNote(r.command ? `After changing files in this folder, Orbem runs: ${r.command}` : arg ? "The check is off for this folder." : "No check is set for this folder. Example: /check npm test");
+    return true;
+  } catch (err) { showNote(errText(err), true); return false; }
+}
+
+/// Sends the message box, or a queued message `q` (what is being typed stays untouched). True when it was handled.
+async function send(q) {
+  const from = q || state;
+  let text = q ? q.text : ui.input.value;
+  const clearBox = () => { if (!q) { ui.input.value = ""; autosize(); slashMenu.hidden = true; } };
+  if (!text.trim() && !from.attachments.length && !from.items.length) return false;
+  if (state.compacting) return false;
+  const chk = /^\/check(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (chk) { const ok = await setCheck((chk[1] || "").trim()); if (ok) clearBox(); return ok; }
+  if (/^\/init$/.test(text.trim())) {
+    if (state.page !== "code") { showNote("/init works in Orbem Code, in a project with a folder.", true); return false; }
+    text = INIT_PROMPT;
+  }
   const cmd = /^\/(compact|autocompact)(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (cmd) {
-    ui.input.value = ""; autosize(); slashMenu.hidden = true;
-    if (cmd[1] === "autocompact") return setAutoCompact(cmd[2]);
-    if (state.status.state !== "ready") { showNote(statusSentence(), true); ui.input.value = text; return; }
-    if (!(await compactNow(cmd[2], false))) ui.input.value = text;
-    return;
+    clearBox();
+    const back = () => { if (!q) ui.input.value = text; return false; };
+    if (cmd[1] === "autocompact") { await setAutoCompact(cmd[2]); return true; }
+    if (state.status.state !== "ready") { showNote(statusSentence(), true); return back(); }
+    return (await compactNow(cmd[2], false)) ? true : back();
   }
   if (/^\/image\b/i.test(text.trim())) {
-    ui.input.value = ""; autosize(); slashMenu.hidden = true;
-    if (!(await makeImage(text))) ui.input.value = text;
-    return;
+    clearBox();
+    if (await makeImage(text)) return true;
+    if (!q) ui.input.value = text;
+    return false;
   }
   const research = /^\/research(?:\s+([\s\S]*))?$/.exec(text.trim());
-  if (research && !(research[1] || "").trim()) { showNote("Type your question after /research, for example: /research best budget 4K monitors in 2026", true); return; }
-  if (state.status.state !== "ready") { showNote(statusSentence(), true); return; }
+  if (research && !(research[1] || "").trim()) { showNote("Type your question after /research, for example: /research best budget 4K monitors in 2026", true); return false; }
+  if (state.status.state !== "ready") { showNote(statusSentence(), true); return false; }
   if (state.current && state.settings.auto_compact !== false && state.settings.model_choice === "gguf"
       && contextUsed() >= compactPercent() / 100 * ctxNow()) {
     const chat = state.current;
     // Stop leaves the message in the composer. On summary failure keep the
     // normal history-fitting fallback so a bad summary cannot block a chat.
-    if ((await compactNow("", true)) === null || state.current !== chat) return;
+    if ((await compactNow("", true)) === null || state.current !== chat) return false;
   }
   try {
     if (!state.current) {
@@ -1720,7 +1915,7 @@ async function send() {
     }
     const convId = state.current;
     // long documents (and big PDFs) are indexed for search instead of being pasted whole
-    for (const a of state.attachments) {
+    for (const a of from.attachments) {
       if (a.image || a.doc || (a.text || "").length <= DOC_INDEX_CHARS) continue;
       showNote(`Indexing ${a.name} for search (${Math.round(a.text.length / 1000)}k characters)…`);
       const d = await invoke("add_document", { conversationId: convId, name: a.name, text: a.text });
@@ -1729,10 +1924,10 @@ async function send() {
         `It is too long to include whole: use search_documents to look things up in it.]`;
       showNote(`${a.name} is ready: Orbem searches it ${d.semantic ? "by meaning and keywords" : "by keywords (the document search model is missing)"}.`);
     }
-    const attachments = state.attachments.map(({ name, text, image }) => ({ name, text: text || "", image }));
-    const items = state.items.map((i) => i.slash);
-    ui.input.value = ""; autosize(); slashMenu.hidden = true;
-    state.attachments = []; state.items = []; renderAttachments();
+    const attachments = from.attachments.map(({ name, text, image }) => ({ name, text: text || "", image }));
+    const items = from.items.map((i) => i.slash);
+    clearBox();
+    if (!q) { state.attachments = []; state.items = []; renderAttachments(); }
     const r = await invoke("send_message", { conversationId: convId, content: research ? research[1].trim() : text, attachments, items, research: !!research });
     state.msgs.push(r.user_message);
     setHome(false);
@@ -1742,7 +1937,8 @@ async function send() {
     await loadConvs();
     renderTopbar();
     ui.messages.scrollTop = ui.messages.scrollHeight;
-  } catch (err) { showNote(errText(err), true); }
+    return true;
+  } catch (err) { showNote(errText(err), true); return false; }
 }
 
 function progressLabel(p) {
@@ -1758,7 +1954,8 @@ function toolStatus(t) {
   if (!t) return "";
   const action = { read_file: "Reading", edit_file: "Editing", write_file: "Writing",
     run_command: "Running command", search_files: "Searching files", web_search: "Searching the web",
-    list_files: "Listing files", read_page: "Reading page", spawn_subagent: "Running helper" };
+    list_files: "Listing files", read_page: "Reading page", spawn_subagent: "Running helper",
+    find_files: "Finding files", check_command: "Checking a background command", run_check: "Running your check" };
   const target = ["read_file", "edit_file", "write_file", "list_files", "search_files", "read_page"].includes(t.name)
     ? String(toolSummary(t) || "").slice(0, 96) : "";
   const verb = t.status === "running" ? (action[t.name] || t.name.replaceAll("_", " "))
@@ -2155,7 +2352,7 @@ ui.pill.addEventListener("click", () => toggleStatusPanel());
 const SECTIONS = [
   { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" },
   { grp: "App" }, { id: "general", label: "General", icon: "gear" }, { id: "appearance", label: "Appearance", icon: "palette" },
-  { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
+  { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
   { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" },
   { grp: "Data & Privacy" }, { id: "import", label: "Import", icon: "export" }, { id: "archived", label: "Archived chats", icon: "archive" },
   { id: "storage", label: "Device storage", icon: "folder" }, { id: "data", label: "Data controls", icon: "database" }, { id: "usage", label: "Usage", icon: "chart" },
@@ -2256,6 +2453,17 @@ async function renderSettingsSection() {
       srow("When a reply finishes", "Flash the taskbar button if the window isn't in front", sw("notify_on_done", s.notify_on_done !== false)) +
       srow("Play a sound", "A short chime with the notification", sw("notify_sound", !!s.notify_sound)) +
       srow("Test", "", `<button class="ghost" id="n-test">Send a test in 3 s</button>`);
+  } else if (sec === "permissions") {
+    state.settings = await invoke("get_settings").catch(() => state.settings);   // rules can change during a reply
+    const now = state.settings, rules = Object.entries(now.allow_rules || {}), checks = Object.entries(now.check_commands || {});
+    const shown = (r) => r === "file changes" ? "Create and edit files" : r.startsWith("mcp__") ? `Connector: ${r.slice(5).replace("__", " · ")}` : r.replace(/ \*$/, " …");
+    html = head("Permissions & checks", "What Orbem Code may do without asking, folder by folder, and the command it runs after changing files.") +
+      "<h3>Always allowed</h3>" + (rules.length ? rules.map(([f, list]) => list.map((r) =>
+        srow(esc(shown(r)), esc(f), `<button class="ghost" data-rmrule="${esc(r)}" data-folder="${esc(f)}">Remove</button>`)).join("")).join("")
+        : srow("Nothing yet", "Click “Always allow” on an approval to add something here. Dangerous commands can't be added.", "")) +
+      "<h3>Checks after changes</h3>" + (checks.length ? checks.map(([f, c]) =>
+        srow(esc(c), esc(f), `<button class="ghost" data-rmcheck="${esc(f)}">Remove</button>`)).join("")
+        : srow("Nothing yet", "Type /check in Orbem Code, for example /check npm test. If it fails, the model gets the output and fixes it, up to three times.", ""));
   } else if (sec === "voice") {
     const voices = speechSynthesis.getVoices();
     html = head("Voice", onLinux ? "Read aloud and dictation use Windows features." : "Read aloud uses the voices installed in Windows (offline).") +
@@ -2448,6 +2656,11 @@ settingsBody.addEventListener("click", async (e) => {
     showNote("Saving connectors…");
     try { await invoke("save_mcp_servers", { servers: list }); state.settings = await invoke("get_settings"); }
     catch (err) { showNote(errText(err), true); }
+    return renderSettingsSection();
+  }
+  if (t.dataset.rmrule || t.dataset.rmcheck) {
+    await (t.dataset.rmrule ? invoke("remove_allow_rule", { folder: t.dataset.folder, rule: t.dataset.rmrule }) : invoke("project_check", { folder: t.dataset.rmcheck, command: "" }))
+      .catch((err) => showNote(errText(err), true));
     return renderSettingsSection();
   }
   if (t.dataset.memdel) { await invoke("delete_memory", { id: Number(t.dataset.memdel) }).catch((err) => showNote(errText(err), true)); return renderSettingsSection(); }
@@ -3500,9 +3713,9 @@ async function init() {
     s.revision = (s.revision || 0) + 1;
     if (i >= 0) s.tools[i] = c; else s.tools.push(c);
     if (c.status === "waiting") {
-      s.progress = { ...s.progress, phase: "Waiting for your approval" };
+      s.progress = { ...s.progress, phase: c.name === "ask_user" ? "Waiting for your answer" : "Waiting for your approval" };
       updateProgress(s);
-    } else if (c.status === "running" && s.progress?.phase === "Waiting for your approval") {
+    } else if (c.status !== "waiting" && /^Waiting for your/.test(s.progress?.phase || "")) {
       s.progress.phase = "Running tool";
       updateProgress(s);
     }
@@ -3541,7 +3754,10 @@ async function init() {
       if (nearBottom()) ui.messages.scrollTop = ui.messages.scrollHeight;
     }
     updateComposer();
-    loadConvs();
+    await loadConvs();
+    refreshJobs();
+    if (p.reason === "cancelled" || p.error) restoreQueue(p.conversation_id);
+    else flushQueue();
   };
   await listen("gen-done", finishStream);
   state.plugins = await invoke("list_plugins").catch(() => []);

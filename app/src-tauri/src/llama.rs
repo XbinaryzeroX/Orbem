@@ -317,6 +317,9 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             closing: false,
             pc: None,
             shots: vec![],
+            plan: Default::default(),
+            plan_at: 0,
+            unchecked: false,
         };
         let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control { crate::agent::Tools::Chat } else { crate::agent::Tools::None };
         let result = crate::agent::run_reply(&mut run, msgs, kind);

@@ -12,6 +12,7 @@
 
 use crate::engine::Engine;
 use crate::settings::Settings;
+use crate::worktools::{self, Plan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -124,26 +125,52 @@ fn func(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
         "parameters": {"type": "object", "properties": props, "required": required}}})
 }
 
-pub fn tool_specs(with_subagents: bool) -> Vec<Value> {
+/// For the main agent only, not its helpers: the visible task list and questions to the user.
+fn main_tool_specs() -> [Value; 2] {
+    [
+        func("update_tasks", "Show the user your task list and keep it current. Use it for work with 3 or more steps: write the \
+              list first, then send the whole list again whenever a task starts or is done. Keep one task in_progress.",
+             json!({"tasks": {"type": "array", "items": {"type": "object", "properties": {"task": {"type": "string"},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["task", "status"]}}}), &["tasks"]),
+        func("ask_user", "Ask the user one question when the answer changes what you build and you can't find it out yourself. \
+              Don't ask about details with a sensible default, or for permission: the app does that.",
+             json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"},
+                    "description": "2 to 4 short answers to pick from; the user can also type their own"}}), &["question"]),
+    ]
+}
+
+pub fn tool_specs(with_subagents: bool, main: bool) -> Vec<Value> {
     let mut t = vec![
         func("list_files", "List files and folders. Paths are relative to the working folder.",
              json!({"path": {"type": "string", "description": "folder, default ."},
                     "recursive": {"type": "boolean", "description": "include subfolders (skips .git, node_modules)"}}), &[]),
         func("read_file", "Read a text file.",
              json!({"path": {"type": "string"}, "start_line": {"type": "integer"}, "max_lines": {"type": "integer"}}), &["path"]),
+        func("find_files", "Find files by name pattern, newest first. Examples: *.rs, src/**/*.{ts,tsx}",
+             json!({"pattern": {"type": "string"}, "path": {"type": "string", "description": "folder, default ."}}), &["pattern"]),
         func("search_files", "Find lines containing some text (case-insensitive) in files under a folder.",
-             json!({"text": {"type": "string"}, "path": {"type": "string", "description": "folder, default ."}}), &["text"]),
+             json!({"text": {"type": "string"}, "path": {"type": "string", "description": "folder, default ."},
+                    "files": {"type": "string", "description": "only files matching this pattern, e.g. *.py"},
+                    "regex": {"type": "boolean", "description": "text is a regular expression"}}), &["text"]),
         func("write_file", "Create a file or replace its whole content. Creates folders as needed.",
              json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
-        func("edit_file", "Replace one exact piece of text in a file. old_text must appear exactly once.",
-             json!({"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}),
+        func("edit_file", "Replace one exact piece of text in a file. old_text must appear exactly once, unless replace_all is true.",
+             json!({"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"},
+                    "replace_all": {"type": "boolean", "description": "replace every place it appears (e.g. to rename something)"}}),
              &["path", "old_text", "new_text"]),
         func("run_command", if cfg!(windows) { "Run a Windows PowerShell command in the working folder and get its output." }
                 else { "Run a command in the working folder and get its output. It runs in PowerShell 7 on Linux; Linux programs work too." },
              json!({"command": {"type": "string"},
-                    "timeout_seconds": {"type": "integer", "description": "default 120, at most 1800 (use more for builds and installs)"}}), &["command"]),
+                    "timeout_seconds": {"type": "integer", "description": "default 120, at most 1800 (use more for builds and installs)"},
+                    "background": {"type": "boolean", "description": "true for commands that don't end by themselves (dev servers, watchers): returns at once with an id"}}), &["command"]),
+        func("check_command", "Read new output of a background command, or stop it.",
+             json!({"id": {"type": "string"}, "wait_seconds": {"type": "integer", "description": "wait up to this long for output, default 5, at most 60"},
+                    "stop": {"type": "boolean"}}), &["id"]),
     ];
     t.extend(web_tool_specs());
+    if main {
+        t.extend(main_tool_specs());
+    }
     if with_subagents {
         t.push(func("spawn_subagent",
             "Give a self-contained subtask to a helper agent (same model and tools, fresh context). It works \
@@ -285,6 +312,8 @@ pub fn system_prompt(ctx: &Ctx, sub: bool) -> String {
          folder (list_files). For a big task, plan in a few lines, then build it piece by piece; it's fine to take many \
          steps. Read files before changing them and prefer edit_file for small changes. Only ask the user for things \
          you truly cannot do (sign-ins, purchases, decisions only they can make).\n\
+         For work with several steps, keep a task list with update_tasks. Start servers and watchers with run_command and \
+         background true. If a decision only the user can make would change the result, use ask_user.\n\
          When you finish, tell the user briefly what you did and how to run it. To build a website, write index.html \
          (plus CSS and JS files) in the working folder: the user watches it live in a preview panel.{}",
         ctx.dir.display(),
@@ -411,29 +440,58 @@ pub fn decide(mode: &str, tool: &str, args: &Value) -> Decision {
 
 // ---------------------------------------------------------------- approvals
 
-fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<bool>>> {
-    static P: OnceLock<Mutex<HashMap<String, mpsc::Sender<bool>>>> = OnceLock::new();
+/// What the user clicked or typed on a card.
+#[derive(Debug, PartialEq, Clone)]
+pub enum Answer {
+    Deny,
+    Allow,
+    /// allow, and don't ask again for this kind of action in this folder
+    Always,
+    /// an answer to the model's question (ask_user)
+    Text(String),
+}
+
+fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<Answer>>> {
+    static P: OnceLock<Mutex<HashMap<String, mpsc::Sender<Answer>>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The user's answer to an approval card. false if nothing is waiting for it.
-pub fn answer(call_id: &str, allow: bool) -> bool {
-    pending().lock().unwrap().remove(call_id).map(|tx| tx.send(allow).is_ok()).unwrap_or(false)
+/// The user's answer to a card. false if nothing is waiting for it.
+pub fn answer(call_id: &str, a: Answer) -> bool {
+    pending().lock().unwrap().remove(call_id).map(|tx| tx.send(a).is_ok()).unwrap_or(false)
 }
 
-fn wait_for_answer(call_id: &str, cancel: &AtomicBool) -> bool {
+fn wait_for_answer(call_id: &str, cancel: &AtomicBool) -> Answer {
     let (tx, rx) = mpsc::channel();
     pending().lock().unwrap().insert(call_id.to_string(), tx);
     loop {
         if cancel.load(Ordering::SeqCst) {
             pending().lock().unwrap().remove(call_id);
-            return false;
+            return Answer::Deny;
         }
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => return v,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return false,
+            Err(_) => return Answer::Deny,
         }
+    }
+}
+
+/// The rule "Always allow" would save for this action, if it may be allowed for good.
+pub fn always_rule(ctx: &Ctx, tool: &str, args: &Value) -> Option<String> {
+    match tool {
+        "run_command" => worktools::command_rule(args["command"].as_str().unwrap_or("")),
+        "write_file" | "edit_file" => resolve(ctx, args["path"].as_str().unwrap_or("")).ok()
+            .filter(|p| p.starts_with(&ctx.dir)).map(|_| "file changes".to_string()),
+        t if t.starts_with("mcp__") => Some(t.to_string()),
+        _ => None,
+    }
+}
+/// Whether a saved rule covers this action.
+pub fn rules_allow(rules: &[String], ctx: &Ctx, tool: &str, args: &Value) -> bool {
+    match tool {
+        "run_command" => rules.iter().any(|r| worktools::rule_allows(r, args["command"].as_str().unwrap_or(""))),
+        _ => always_rule(ctx, tool, args).is_some_and(|r| rules.contains(&r)),
     }
 }
 
@@ -496,7 +554,7 @@ fn list(ctx: &Ctx, args: &Value) -> Result<String, String> {
             let rel = p.strip_prefix(&dir).unwrap_or(&p).display().to_string();
             let name = e.file_name().to_string_lossy().to_string();
             if p.is_dir() {
-                out.push(format!("{rel}\\"));
+                out.push(format!("{rel}{}", std::path::MAIN_SEPARATOR));
                 if recursive && !matches!(name.as_str(), ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | "dist") {
                     stack.push(p);
                 }
@@ -532,35 +590,26 @@ fn read(ctx: &Ctx, args: &Value) -> Result<String, String> {
 }
 
 fn search(ctx: &Ctx, args: &Value) -> Result<String, String> {
-    let needle = args["text"].as_str().unwrap_or("").to_lowercase();
-    if needle.is_empty() {
-        return Err("text is empty".into());
-    }
-    let dir = resolve(ctx, args["path"].as_str().unwrap_or("."))?;
+    let re = worktools::matcher(args["text"].as_str().unwrap_or(""), args["regex"].as_bool() == Some(true))?;
+    let only = args["files"].as_str().filter(|p| !p.trim().is_empty()).map(worktools::glob).transpose()?;
+    let at = resolve(ctx, args["path"].as_str().unwrap_or("."))?;
+    let files = if at.is_file() {
+        vec![(at.clone(), at.file_name().unwrap_or_default().to_string_lossy().into_owned())]
+    } else {
+        worktools::walk(&at, 100_000)
+    };
     let mut hits = vec![];
-    let mut stack = vec![dir.clone()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
-                if !matches!(name.as_str(), ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | "dist") {
-                    stack.push(p);
-                }
-                continue;
-            }
-            if e.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
-            for (i, line) in text.lines().enumerate() {
-                if line.to_lowercase().contains(&needle) {
-                    let rel = p.strip_prefix(&dir).unwrap_or(&p).display().to_string();
-                    hits.push(format!("{rel}:{}: {}", i + 1, line.trim().chars().take(200).collect::<String>()));
-                    if hits.len() >= 200 {
-                        hits.push("[… more matches left out]".into());
-                        return Ok(hits.join("\n"));
-                    }
+    for (p, rel) in files {
+        if only.as_ref().is_some_and(|g| !g.is_match(&rel)) || p.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        for (i, line) in text.lines().enumerate() {
+            if re.is_match(line) {
+                hits.push(format!("{rel}:{}: {}", i + 1, line.trim().chars().take(200).collect::<String>()));
+                if hits.len() >= 200 {
+                    hits.push("[… more matches left out]".into());
+                    return Ok(hits.join("\n"));
                 }
             }
         }
@@ -595,38 +644,47 @@ fn edit(ctx: &Ctx, args: &Value) -> Result<String, String> {
     // models often send \n where the file has \r\n
     let (text, crlf) = if text.contains("\r\n") { (text.replace("\r\n", "\n"), true) } else { (text, false) };
     let (old, new) = (old.replace("\r\n", "\n"), new.replace("\r\n", "\n"));
-    match text.matches(old.as_str()).count() {
-        0 => Err(format!("old_text was not found in {}. Read the file again and copy the text exactly.", p.display())),
-        1 => {
-            if old == new {
-                return Ok(format!("Unchanged {}", p.display()));
-            }
-            let mut out = text.replacen(old.as_str(), &new, 1);
-            if crlf {
-                out = out.replace('\n', "\r\n");
-            }
-            snapshot(ctx, &p)?;
-            std::fs::write(&p, out).map_err(|e| format!("{}: {e}", p.display()))?;
-            Ok(format!("Edited {}", p.display()))
-        }
-        n => Err(format!("old_text appears {n} times in {}: include more surrounding text so it's unique", p.display())),
+    if old == new {
+        return Ok(format!("Unchanged {}", p.display()));
     }
+    let all = args["replace_all"].as_bool() == Some(true);
+    let (mut out, note) = match text.matches(old.as_str()).count() {
+        0 => match worktools::loose_replace(&text, &old, &new) {
+            Ok(out) => (out, " (matched after ignoring differences in spacing)".to_string()),
+            Err(why) => return Err(format!("old_text in {}: {why}\nRead the file again and copy the text exactly.", p.display())),
+        },
+        1 => (text.replacen(old.as_str(), &new, 1), String::new()),
+        n if all => (text.replace(old.as_str(), &new), format!(" ({n} places)")),
+        n => return Err(format!("old_text appears {n} times in {}: include more surrounding text so it's unique, or set replace_all", p.display())),
+    };
+    if crlf {
+        out = out.replace('\n', "\r\n");
+    }
+    snapshot(ctx, &p)?;
+    std::fs::write(&p, out).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(format!("Edited {}{note}", p.display()))
 }
 
-/// Run a PowerShell command in `dir` (output capped, killed on timeout or Stop).
-pub fn run_command(dir: &Path, cmd: &str, timeout: Duration, cancel: &AtomicBool) -> String {
+/// A PowerShell process for one command (no window, UTF-8 output).
+fn shell(cmd: &str) -> Command {
     let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; {cmd}");
     let mut c = crate::platform::powershell();
-    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    c
+}
+
+/// Run a PowerShell command in `dir` (output capped, killed on timeout or Stop).
+pub fn run_command(dir: &Path, cmd: &str, timeout: Duration, cancel: &AtomicBool) -> String {
+    let mut c = shell(cmd);
+    c.current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => return format!("could not start PowerShell: {e}"),
@@ -700,6 +758,7 @@ fn exec(ctx: &Ctx, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Stri
         "list_files" => list(ctx, args),
         "read_file" => read(ctx, args),
         "search_files" => search(ctx, args),
+        "find_files" => worktools::find_files(&resolve(ctx, args["path"].as_str().unwrap_or("."))?, args["pattern"].as_str().unwrap_or("")),
         "write_file" => write(ctx, args),
         "edit_file" => edit(ctx, args),
         "web_search" => crate::web::search_text(args["query"].as_str().unwrap_or("")).map(|t| untrusted("web search", &cap(t))),
@@ -717,7 +776,15 @@ fn exec(ctx: &Ctx, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Stri
             }
             let secs = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(5, 1800);
             std::fs::create_dir_all(&ctx.dir).map_err(|e| format!("could not create {}: {e}", ctx.dir.display()))?;
+            if args["background"].as_bool() == Some(true) {
+                return worktools::start_job(shell(cmd), &ctx.dir, cmd).map(cap);
+            }
             Ok(run_command(&ctx.dir, cmd, Duration::from_secs(secs), cancel))
+        }
+        "check_command" => {
+            let secs = args["wait_seconds"].as_u64().unwrap_or(5).min(60);
+            worktools::check_job(args["id"].as_str().unwrap_or("").trim(), &ctx.dir, secs, args["stop"].as_bool() == Some(true),
+                &|| cancel.load(Ordering::SeqCst)).map(cap)
         }
         other => Err(format!("unknown tool {other}")),
     }
@@ -753,6 +820,11 @@ pub struct Run<'a> {
     pub pc: Option<crate::pc::Session>,
     /// screenshots to show the model after this round of tool calls
     pub shots: Vec<String>,
+    /// the model's task list (update_tasks), and the tool-call count when it last changed
+    pub plan: Plan,
+    pub plan_at: u32,
+    /// files changed since the folder's check command last ran
+    pub unchecked: bool,
 }
 
 struct Step {
@@ -1071,10 +1143,7 @@ impl Run<'_> {
                     return why.into();
                 }
                 _ if ro => true,
-                _ => {
-                    self.tool_event(with("waiting", None));
-                    wait_for_answer(id, &self.cancel)
-                }
+                _ => self.ask(id, name, &args, &with),
             };
             if !ok {
                 self.tool_event(with("denied", Some(if self.cancel.load(Ordering::SeqCst) { "Stopped" } else { "Declined by you" })));
@@ -1087,6 +1156,30 @@ impl Run<'_> {
         }
         if crate::pc::is_tool(name) {
             return self.pc_tool(id, name, &args, &with);
+        }
+        if name == "update_tasks" {
+            let (status, text) = match Plan::parse(&args) {
+                Ok(p) => {
+                    self.plan_at = self.calls.count;
+                    self.plan = p;
+                    ("done", format!("Task list saved, {} open.", self.plan.open()))
+                }
+                Err(e) => ("error", format!("Error: {e}")),
+            };
+            self.tool_event(with(status, Some(&text)));
+            return text;
+        }
+        if name == "ask_user" {
+            self.tool_event(with("waiting", None));
+            let (status, text) = match wait_for_answer(id, &self.cancel) {
+                Answer::Text(t) if !t.trim().is_empty() => ("done", format!("The user answered: {}", t.trim())),
+                _ => ("skipped", "The user skipped the question. Choose a sensible default yourself, say which one, and go on.".to_string()),
+            };
+            self.tool_event(with(status, Some(&text)));
+            return text;
+        }
+        if name == "run_check" {
+            return self.check(id).1; // a model repeating a call it saw earlier in the chat
         }
         if name == "canvas" {
             let r = crate::save_canvas_tool(self.engine, &args);
@@ -1121,8 +1214,7 @@ impl Run<'_> {
                 return why;
             }
             Decision::Ask => {
-                self.tool_event(with("waiting", None));
-                if !wait_for_answer(id, &self.cancel) {
+                if !self.ask(id, name, &args, &with) {
                     let why = "NOT RUN: the user declined this action, so nothing happened. Tell them it was not done; don't try it again unless they ask.";
                     self.tool_event(with("denied", Some(if self.cancel.load(Ordering::SeqCst) { "Stopped" } else { "Declined by you" })));
                     return why.into();
@@ -1135,12 +1227,47 @@ impl Run<'_> {
             Ok(r) if matches!(name, "write_file" | "edit_file") && r.starts_with("Unchanged ") => ("unchanged", r),
             Ok(r) => {
                 self.calls.completed(name, &args);
+                self.unchecked |= matches!(name, "write_file" | "edit_file");
                 ("done", r)
             }
             Err(e) => ("error", format!("Error: {e}")),
         };
         self.tool_event(with(status, Some(&result)));
         cap(result)
+    }
+
+    /// Ask the user, unless they allowed this kind of action for good in this folder.
+    fn ask(&mut self, id: &str, name: &str, args: &Value, with: &dyn Fn(&str, Option<&str>) -> Value) -> bool {
+        if rules_allow(&crate::allow_rules(self.engine, &self.ctx.dir), &self.ctx, name, args) {
+            return true;
+        }
+        let rule = always_rule(&self.ctx, name, args);
+        let mut c = with("waiting", None);
+        c["always"] = json!(rule);
+        self.tool_event(c);
+        match wait_for_answer(id, &self.cancel) {
+            Answer::Allow => true,
+            Answer::Always => {
+                if let Some(r) = rule {
+                    crate::add_allow_rule(self.engine, &self.ctx.dir, r);
+                }
+                true
+            }
+            Answer::Deny | Answer::Text(_) => false,
+        }
+    }
+
+    /// Run the folder's check command (/check). Returns whether it passed, and its output.
+    fn check(&mut self, id: &str) -> (bool, String) {
+        let Some(cmd) = crate::check_command(self.engine, &self.ctx.dir) else { return (true, "no check command is set for this folder".into()) };
+        self.unchecked = false;
+        let card = |status: &str, result: Option<&str>| json!({"id": id, "name": "run_check", "args": {"command": cmd}, "parent": null, "status": status, "result": result});
+        self.tool_event(card("running", None));
+        self.progress("Running your check", 0, 0, 0.0);
+        let out = run_command(&self.ctx.dir, &cmd, Duration::from_secs(900), &self.cancel);
+        let ok = out.lines().next() == Some("exit code 0");
+        self.tool_event(card(if ok { "done" } else { "error" }, Some(&out)));
+        (ok, out)
     }
 
     /// Using the PC: the rules in pc::gate first, then the action.
@@ -1161,7 +1288,7 @@ impl Run<'_> {
             let mut c = with("waiting", None);
             c["ask"] = json!(q);
             self.tool_event(c);
-            if !wait_for_answer(id, &self.cancel) {
+            if wait_for_answer(id, &self.cancel) != Answer::Allow {
                 self.tool_event(with("denied", Some(if self.cancel.load(Ordering::SeqCst) { "Stopped" } else { "Declined by you" })));
                 return "NOT RUN: the user declined this action, so nothing happened. Tell them it was not done; don't try it again unless they ask.".into();
             }
@@ -1188,7 +1315,7 @@ impl Run<'_> {
             json!({"role": "system", "content": sys}),
             json!({"role": "user", "content": task}),
         ];
-        let tools = if self.ctx.research { web_tool_specs() } else { tool_specs(false) };
+        let tools = if self.ctx.research { web_tool_specs() } else { tool_specs(false, false) };
         let mut report = String::new();
         for _ in 0..MAX_SUB_STEPS {
             if self.cancel.load(Ordering::SeqCst) {
@@ -1294,7 +1421,7 @@ pub fn prepare(ctx: &Ctx, msgs: &mut Vec<Value>, kind: Tools) -> Vec<Value> {
                 the helper sees nothing else"}}), &["task"]));
             t
         }
-        _ => tool_specs(ctx.ultracode),
+        _ => tool_specs(ctx.ultracode, true),
     };
     if ctx.memory && kind != Tools::Research {
         tools.push(memory_tool_spec());
@@ -1349,6 +1476,7 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
     let tools = prepare(&run.ctx, &mut msgs, kind);
     let mut used_tools = false;
     let mut pushed_back = 0;
+    let (mut checks, mut reminded, mut compactions) = (0, false, 0);
     for _ in 0..MAX_STEPS {
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
@@ -1388,6 +1516,34 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
                 msgs.push(json!({"role": "user", "content": if kind == Tools::Code { KEEP_WORKING } else { KEEP_WORKING_PC }}));
                 continue;
             }
+            // the folder's check command: a failure goes straight back to the model (three rounds at most)
+            if kind == Tools::Code && run.unchecked && !run.closing && run.ctx.mode != "plan" && checks < 3
+                && crate::check_command(run.engine, &run.ctx.dir).is_some() {
+                checks += 1;
+                let id = format!("check_{}", uuid::Uuid::new_v4().simple());
+                let (ok, out) = run.check(&id);
+                if run.cancel.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                if !ok {
+                    run.emit(json!({"ev": "token", "id": run.gen_id, "text": "\n\n"}));
+                    msgs.push(json!({"role": "assistant", "content": step.text}));
+                    msgs.push(json!({"role": "user", "content": format!("The project's check failed after your changes:\n{out}\n\n{}",
+                        if checks < 3 { "Fix the cause. If the failure has nothing to do with your changes, say so instead." }
+                        else { "This was the last automatic check. Fix it if you can, then tell the user honestly what still fails." })}));
+                    continue;
+                }
+            }
+            // it stopped with open items on its own list: once, ask it to finish or say why not
+            if kind == Tools::Code && !run.closing && !reminded && run.plan.open() > 0 && run.plan_at > 0 && run.ctx.mode != "plan"
+                && !step.text.trim_end().ends_with('?') && run.calls.count < run.work.limits(run.s).1 {
+                reminded = true;
+                run.emit(json!({"ev": "token", "id": run.gen_id, "text": "\n\n"}));
+                msgs.push(json!({"role": "assistant", "content": step.text}));
+                msgs.push(json!({"role": "user", "content": format!("Your task list still has open items:\n{}\n\nFinish them now. If they \
+                    are done already, update the list. If one can't be done, say why.", run.plan.text())}));
+                continue;
+            }
             return Ok(());
         }
         used_tools = true;
@@ -1396,6 +1552,14 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
         for (id, name, args) in &step.calls {
             let r = run.guarded_call(id, name, args, None)?;
             msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
+        }
+        // long work: show the model its own list again (at the end, so the prompt cache stays valid)
+        if run.plan.open() > 0 && (run.calls.count >= run.plan_at + 8 || run.work.compactions > compactions) {
+            if let Some(m) = msgs.last_mut().filter(|m| m["role"] == "tool") {
+                m["content"] = json!(format!("{}\n\n[Your task list, update it when something changed:\n{}]", m["content"].as_str().unwrap_or(""), run.plan.text()));
+            }
+            run.plan_at = run.calls.count;
+            compactions = run.work.compactions;
         }
         push_shots(&mut msgs, std::mem::take(&mut run.shots));
     }
@@ -1541,13 +1705,54 @@ mod tests {
         let c2 = Arc::clone(&cancel);
         let h = std::thread::spawn(move || wait_for_answer("t1", &c2));
         std::thread::sleep(Duration::from_millis(100));
-        assert!(answer("t1", true));
-        assert!(h.join().unwrap());
-        assert!(!answer("nobody", true));
+        assert!(answer("t1", Answer::Always));
+        assert_eq!(h.join().unwrap(), Answer::Always);
+        assert!(!answer("nobody", Answer::Allow));
         let c3 = Arc::clone(&cancel);
         let h = std::thread::spawn(move || wait_for_answer("t2", &c3));
         std::thread::sleep(Duration::from_millis(100));
         cancel.store(true, Ordering::SeqCst);
-        assert!(!h.join().unwrap(), "Stop declines a waiting approval");
+        assert_eq!(h.join().unwrap(), Answer::Deny, "Stop declines a waiting approval");
+    }
+
+    #[test]
+    fn saved_rules_stay_in_their_folder() {
+        let ws = std::env::temp_dir().join("orbem-rules");
+        let mut c = ctx(&ws.join("mine"));
+        c.roots.push(ws.clone());
+        let edit = |p: &str| json!({"path": p, "content": "x"});
+        let rules = vec!["file changes".to_string(), "cargo test *".to_string(), "mcp__notes__add".to_string()];
+        assert!(rules_allow(&rules, &c, "write_file", &edit("src/a.rs")));
+        assert!(!rules_allow(&rules, &c, "write_file", &edit("../other/a.rs")), "another project's files still ask");
+        assert!(!rules_allow(&[], &c, "write_file", &edit("src/a.rs")));
+        assert!(rules_allow(&rules, &c, "run_command", &json!({"command": "cargo test one"})));
+        assert!(!rules_allow(&rules, &c, "run_command", &json!({"command": "cargo test; rm -r src"})));
+        assert!(rules_allow(&rules, &c, "mcp__notes__add", &json!({})) && !rules_allow(&rules, &c, "mcp__notes__delete", &json!({})));
+        assert_eq!(always_rule(&c, "pc_click", &json!({})), None, "PC control always asks for risky things");
+    }
+
+    #[test]
+    fn finding_searching_and_editing() {
+        let d = std::env::temp_dir().join(format!("orbem-find-{}", uuid::Uuid::new_v4()));
+        let c = ctx(&d);
+        write(&c, &json!({"path": "src/a.py", "content": "def go():\n    return 1\n"})).unwrap();
+        write(&c, &json!({"path": "src/b.txt", "content": "return here\n"})).unwrap();
+        write(&c, &json!({"path": "node_modules/x.py", "content": "return 2\n"})).unwrap();
+        let cancel = AtomicBool::new(false);
+        let run = |tool: &str, a: Value| exec(&c, tool, &a, &cancel);
+        assert_eq!(run("find_files", json!({"pattern": "*.py"})).unwrap(), "src/a.py");
+        assert_eq!(run("search_files", json!({"text": "RETURN", "files": "*.py"})).unwrap(), "src/a.py:2: return 1");
+        assert_eq!(run("search_files", json!({"text": r"return \d", "regex": true})).unwrap(), "src/a.py:2: return 1");
+        assert_eq!(run("search_files", json!({"text": "def", "path": "src/a.py"})).unwrap(), "a.py:1: def go():");
+        assert!(run("find_files", json!({"pattern": "*", "path": ".."})).is_err());
+        let r = run("edit_file", json!({"path": "src/a.py", "old_text": "return 1  ", "new_text": "return 3"})).unwrap();
+        assert!(r.contains("spacing"), "{r}");
+        assert_eq!(std::fs::read_to_string(d.join("src/a.py")).unwrap(), "def go():\n    return 3\n");
+        assert!(run("edit_file", json!({"path": "src/a.py", "old_text": "o", "new_text": "0"})).is_ok());
+        write(&c, &json!({"path": "r.txt", "content": "a b a"})).unwrap();
+        assert!(run("edit_file", json!({"path": "r.txt", "old_text": "a", "new_text": "c"})).is_err());
+        assert!(run("edit_file", json!({"path": "r.txt", "old_text": "a", "new_text": "c", "replace_all": true})).unwrap().contains("2 places"));
+        assert_eq!(std::fs::read_to_string(d.join("r.txt")).unwrap(), "c b c");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -587,6 +587,46 @@ impl Db {
         Ok(self.get_message(id)?.unwrap())
     }
 
+    /// A copy of a chat up to and including one message, with its canvases and documents.
+    pub fn branch_conversation(&self, from: &Conversation, message_id: i64) -> R<Conversation> {
+        if self.get_message(message_id)?.is_none_or(|m| m.conversation_id != from.id) {
+            return Err("that message is not in this chat".into());
+        }
+        let base = from.title.strip_suffix(" (branch)").unwrap_or(&from.title);
+        let tx = self.conn.unchecked_transaction().map_err(e)?;
+        let new = self.create_conversation_mode(Some(&format!("{base} (branch)")), from.project_id.as_deref(), from.assistant_id.as_deref(), &from.mode)?;
+        // "Undo changes" belongs to the original reply and its files, so copies don't offer it
+        self.conn.execute("INSERT INTO messages (conversation_id, role, content, created_at, meta)
+            SELECT ?1, role, content, created_at, json_remove(meta, '$.checkpoint') FROM messages WHERE conversation_id = ?2 AND id <= ?3 ORDER BY id",
+            params![new.id, from.id, message_id]).map_err(e)?;
+        self.conn.execute("INSERT INTO canvases (id, conversation_id, title, kind, language, versions, user_edited, updated_at)
+            SELECT lower(hex(randomblob(16))), ?1, title, kind, language, versions, user_edited, updated_at FROM canvases WHERE conversation_id = ?2",
+            params![new.id, from.id]).map_err(e)?;
+        let docs: Vec<String> = {
+            let mut st = self.conn.prepare("SELECT id FROM documents WHERE conversation_id = ?1 AND project_id IS NULL").map_err(e)?;
+            let rows = st.query_map(params![from.id], |r| r.get(0)).map_err(e)?;
+            rows.collect::<Result<_, _>>().map_err(e)?
+        };
+        for d in docs {
+            let id = uuid::Uuid::new_v4().to_string();
+            self.conn.execute("INSERT INTO documents (id, conversation_id, project_id, name, chars, created_at)
+                SELECT ?1, ?2, NULL, name, chars, created_at FROM documents WHERE id = ?3", params![id, new.id, d]).map_err(e)?;
+            self.conn.execute("INSERT INTO doc_chunks (doc_id, idx, text, emb) SELECT ?1, idx, text, emb FROM doc_chunks WHERE doc_id = ?2 ORDER BY idx",
+                params![id, d]).map_err(e)?;
+        }
+        tx.commit().map_err(e)?;
+        Ok(new)
+    }
+
+    /// A branched chat works in a copy of the folder: its history has to name that copy, or the model
+    /// would go on changing the original's files.
+    pub fn move_paths(&self, conversation_id: &str, from: &str, to: &str) -> R<()> {
+        let esc = |s: &str| serde_json::to_string(s).unwrap_or_default().trim_matches('"').to_string();
+        self.conn.execute("UPDATE messages SET content = replace(content, ?2, ?3), meta = replace(replace(meta, ?4, ?5), ?6, ?7) WHERE conversation_id = ?1",
+            params![conversation_id, from, to, esc(&esc(from)), esc(&esc(to)), esc(from), esc(to)]).map_err(e)?;
+        Ok(())
+    }
+
     fn touch(&self, conversation_id: &str, now: i64) -> R<()> {
         self.conn
             .execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", params![conversation_id, now])
@@ -900,6 +940,30 @@ mod tests {
         assert_eq!((mode("a"), mode("b"), mode("c")), ("code".into(), "code".into(), "chat".into()));
         assert_eq!(to.get_conversation(&own.id).unwrap().unwrap().title, "Mine");
         assert_eq!(to.import_all(&from.export_all().unwrap()).unwrap(), (0, 0, 0), "importing twice adds nothing");
+    }
+
+    #[test]
+    fn branching() {
+        let db = Db::open_in_memory().unwrap();
+        let c = db.create_conversation_mode(Some("Site"), None, None, "code").unwrap();
+        let old = if cfg!(windows) { "C:\\w\\site-1" } else { "/w/site-1" };
+        let new = if cfg!(windows) { "C:\\w\\site-2" } else { "/w/site-2" };
+        db.add_message(&c.id, "user", "hi", &json!({})).unwrap();
+        let m = db.add_message(&c.id, "assistant", &format!("wrote {old}/a"), &json!({"checkpoint": "g1", "tools": [{"id": "1", "result": format!("Created {old}/a")}]})).unwrap();
+        let later = db.add_message(&c.id, "user", "later", &json!({})).unwrap();
+        let b = db.branch_conversation(&c, m.id).unwrap();
+        assert_eq!((b.title.as_str(), b.mode.as_str()), ("Site (branch)", "code"));
+        db.move_paths(&b.id, old, new).unwrap();
+        let ms = db.messages(&b.id).unwrap();
+        assert_eq!(ms.len(), 2);
+        assert_eq!(ms[1].content, format!("wrote {new}/a"));
+        assert_eq!(ms[1].meta["tools"][0]["result"], format!("Created {new}/a"));
+        assert!(ms[1].meta["checkpoint"].is_null());
+        // the original is untouched, and a branch of a branch keeps a short title
+        assert_eq!(db.messages(&c.id).unwrap().len(), 3);
+        assert!(db.messages(&c.id).unwrap()[1].content.contains(old));
+        assert_eq!(db.branch_conversation(&b, ms[1].id).unwrap().title, "Site (branch)");
+        assert!(db.branch_conversation(&b, later.id).is_err(), "a message of another chat");
     }
 
     #[test]

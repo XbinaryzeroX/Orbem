@@ -80,6 +80,20 @@ fails with a clear message.
 
 ## Features
 
+- **Orbem Code, working like a coding agent:**
+  - **Task list:** for longer work the model keeps a visible list and is reminded of items it left open.
+  - **Questions:** it can ask you to choose, with buttons or your own answer. "Let Orbem decide" skips the question.
+  - **Always allow:** approvals can be remembered per folder, for file changes, well-known build and test commands, or one
+    exact command. Commands that Auto mode blocks can never be added. Review them in Settings → Permissions & checks.
+  - **Checks:** `/check npm test` runs that command after the model changes files in the folder. A failure goes back to the
+    model, up to three times. `/check off` removes it.
+  - **Background commands:** servers and watchers keep running while the model works. Stop them on their card; they also end
+    when Orbem closes.
+  - **Files:** find by pattern, search with regular expressions, rename in one edit. An edit whose only difference is spacing
+    still applies, if it matches exactly one place.
+  - `/init` writes an `AGENTS.md` for the project.
+- **In every chat:** Enter during a reply queues your next message, `@` attaches a file from the chat's folder, and **Branch**
+  continues from an earlier reply in a new chat (a Code chat without a project gets a copy of its files).
 - **Look: "Mono glass".** The UI is black and white only. The window is transparent, and Windows 11's **Acrylic**
   material shows your desktop through it, blurred.
   - Every panel is frosted glass that **reflects light**: one light source follows the pointer and glides

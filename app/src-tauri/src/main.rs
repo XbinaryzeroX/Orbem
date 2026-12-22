@@ -26,6 +26,7 @@ mod platform;
 mod site;
 mod terminal;
 mod turn;
+mod worktools;
 
 use db::{Assistant, Conversation, Db, Message, Project, SearchHit};
 use engine::{Engine, ModelStatus};
@@ -999,8 +1000,152 @@ fn data_profile(state: State<'_, AppState>) -> Value {
 
 /// The user's answer to an agent approval card.
 #[tauri::command]
-fn agent_decide(call_id: String, allow: bool) -> bool {
-    agent::answer(&call_id, allow)
+fn agent_decide(call_id: String, allow: bool, always: Option<bool>, text: Option<String>) -> bool {
+    agent::answer(&call_id, match (allow, always, text) {
+        (_, _, Some(t)) => agent::Answer::Text(t),
+        (true, Some(true), _) => agent::Answer::Always,
+        (true, ..) => agent::Answer::Allow,
+        _ => agent::Answer::Deny,
+    })
+}
+
+// ---- per-folder rules: "always allow", and the check run after the agent changes files ----
+pub(crate) fn allow_rules(engine: &Arc<Engine>, dir: &Path) -> Vec<String> {
+    let state = engine.app().state::<AppState>();
+    let s = state.settings.lock().unwrap();
+    s.allow_rules.get(&dir.display().to_string()).cloned().unwrap_or_default()
+}
+pub(crate) fn add_allow_rule(engine: &Arc<Engine>, dir: &Path, rule: String) {
+    let state = engine.app().state::<AppState>();
+    let r = update_settings(&state, |s| {
+        let rules = s.allow_rules.entry(dir.display().to_string()).or_default();
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    });
+    if let Err(e) = r {
+        engine.log_line(&format!("[orbem] could not save the rule: {e}"));
+    }
+}
+pub(crate) fn check_command(engine: &Arc<Engine>, dir: &Path) -> Option<String> {
+    let state = engine.app().state::<AppState>();
+    let s = state.settings.lock().unwrap();
+    s.check_commands.get(&dir.display().to_string()).cloned()
+}
+#[tauri::command]
+fn remove_allow_rule(state: State<'_, AppState>, folder: String, rule: String) -> R<()> {
+    update_settings(&state, |s| {
+        if let Some(r) = s.allow_rules.get_mut(&folder) {
+            r.retain(|x| x != &rule);
+            if r.is_empty() {
+                s.allow_rules.remove(&folder);
+            }
+        }
+    })
+}
+
+/// The working folder of a chat, or of a project when the chat doesn't exist yet.
+fn chat_folder(state: &AppState, conversation_id: Option<&str>, project_id: Option<&str>) -> R<PathBuf> {
+    if let Some(c) = conversation_id {
+        return Ok(agent_folder(&state.engine, c).0);
+    }
+    let p = project_id.map(|p| state.db.lock().unwrap().get_project(p)).transpose()?.flatten();
+    p.map(|p| PathBuf::from(p.folder.trim())).filter(|f| f.is_dir())
+        .ok_or_else(|| "this chat has no folder yet: send the first message, or pick a project with a folder".into())
+}
+/// /check: the command run after the agent changes files in this folder. None reads it; "" removes it.
+#[tauri::command]
+fn project_check(state: State<'_, AppState>, conversation_id: Option<String>, project_id: Option<String>, folder: Option<String>, command: Option<String>) -> R<Value> {
+    let dir = match folder {
+        Some(f) => f,
+        None => chat_folder(&state, conversation_id.as_deref(), project_id.as_deref())?.display().to_string(),
+    };
+    if let Some(c) = command {
+        let c = c.trim().to_string();
+        if c.chars().count() > 500 {
+            return Err("the check command is too long".into());
+        }
+        update_settings(&state, |s| {
+            if c.is_empty() { s.check_commands.remove(&dir); } else { s.check_commands.insert(dir.clone(), c); }
+        })?;
+    }
+    let s = state.settings.lock().unwrap();
+    Ok(json!({"folder": dir, "command": s.check_commands.get(&dir)}))
+}
+
+/// @file: the files of the chat's folder, for the picker.
+#[tauri::command]
+async fn project_files(app: AppHandle, conversation_id: Option<String>, project_id: Option<String>) -> R<Vec<String>> {
+    let dir = chat_folder(&app.state::<AppState>(), conversation_id.as_deref(), project_id.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || worktools::walk(&dir, 20_000).into_iter().map(|f| f.1).collect())
+        .await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn read_project_file(state: State<'_, AppState>, conversation_id: Option<String>, project_id: Option<String>, path: String) -> R<String> {
+    let dir = chat_folder(&state, conversation_id.as_deref(), project_id.as_deref())?.canonicalize().map_err(|e| e.to_string())?;
+    let p = dir.join(&path).canonicalize().map_err(|_| format!("{path} was not found"))?;
+    if !p.starts_with(&dir) {
+        return Err(format!("{path} is outside this chat's folder"));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| format!("{path}: {e}"))?;
+    if bytes.iter().take(8000).any(|&b| b == 0) {
+        return Err(format!("{path} is not a text file"));
+    }
+    if bytes.len() > MAX_FILE_CHARS {
+        return Err(format!("{path} is too long to attach. Mention its name and Orbem Code reads the parts it needs."));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The user's Stop button on a background command.
+#[tauri::command]
+async fn stop_job(id: String) -> bool {
+    worktools::stop_job(&id)
+}
+#[tauri::command]
+fn running_jobs() -> Vec<String> {
+    worktools::running_jobs()
+}
+
+/// Continue from an earlier point in a new chat. A Code chat with a folder of its own gets a copy of its
+/// files, so the two chats don't change each other's.
+#[tauri::command]
+async fn branch_conversation(app: AppHandle, conversation_id: String, message_id: i64) -> R<Value> {
+    let state = app.state::<AppState>();
+    let ws = workspace(&state);
+    let (new, old_dir) = {
+        let db = state.db.lock().unwrap();
+        let c = db.get_conversation(&conversation_id)?.ok_or("conversation not found")?;
+        let shared = match &c.project_id {
+            Some(p) => db.get_project(p)?.is_some_and(|p| Path::new(p.folder.trim()).is_dir()),
+            None => false,
+        };
+        let old_dir = if shared { None } else { site::Site::existing(&ws, &conversation_id) };
+        (db.branch_conversation(&c, message_id)?, old_dir)
+    };
+    let mut note = "";
+    if let Some(from) = old_dir {
+        let to = site::project_folder(&ws, &new.id, &new.title)?;
+        let (a, b) = (from.clone(), to.clone());
+        let copied = tauri::async_runtime::spawn_blocking(move || -> R<bool> {
+            let files = worktools::walk(&a, 5_001);
+            let size: u64 = files.iter().filter_map(|f| f.0.metadata().ok()).map(|m| m.len()).sum();
+            if files.len() > 5_000 || size > 300_000_000 {
+                return Ok(false);
+            }
+            for (p, rel) in files {
+                let t = b.join(rel);
+                std::fs::create_dir_all(t.parent().unwrap()).map_err(|e| e.to_string())?;
+                std::fs::copy(&p, &t).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+            Ok(true)
+        }).await.map_err(|e| e.to_string())??;
+        if !copied {
+            note = "Its files were too many to copy, so the new chat starts with an empty folder.";
+        }
+        state.db.lock().unwrap().move_paths(&new.id, &from.display().to_string(), &to.display().to_string())?;
+    }
+    Ok(json!({"conversation": new, "note": note}))
 }
 
 /// Settings for one reply. A website reply is several whole files (Granite's bakery site was about
@@ -1216,7 +1361,13 @@ struct SaveResult {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: Settings) -> R<SaveResult> {
+fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> R<SaveResult> {
+    {
+        // the page's copy can be older than a rule the user just allowed during a reply
+        let now = state.settings.lock().unwrap();
+        settings.allow_rules = now.allow_rules.clone();
+        settings.check_commands = now.check_commands.clone();
+    }
     settings.validate()?;
     std::fs::create_dir_all(settings.workspace_dir.trim()).map_err(|e| format!("could not create the projects folder: {e}"))?;
     let old = state.settings.lock().unwrap().clone();
@@ -1969,6 +2120,13 @@ fn main() {
             open_folder,
             list_models,
             agent_decide,
+            remove_allow_rule,
+            project_check,
+            project_files,
+            read_project_file,
+            stop_job,
+            running_jobs,
+            branch_conversation,
             start_dictation,
             remember_place,
             data_profile,
@@ -2019,6 +2177,7 @@ fn main() {
             st.engine.stop_process("app closed");
             docs::stop_embedder();
             mcp::stop_all();
+            worktools::stop_all_jobs();
         }
     });
 }
