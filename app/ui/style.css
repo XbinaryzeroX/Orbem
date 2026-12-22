@@ -238,6 +238,19 @@ textarea.input { min-height: 110px; resize: vertical; line-height: 1.45; }
 .srow.stack { display: block; }
 .srow.stack .input { margin-top: 8px; }
 .srow .input { width: 260px; }
+.hw-bar { margin: 10px 0; }
+.hw-bar > div { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; }
+.hw-bar b { font-weight: 550; }
+.hw-bar i { display: block; height: 6px; margin-top: 6px; border-radius: 6px; background: var(--line); overflow: hidden; }
+.hw-bar u { display: block; height: 100%; border-radius: 6px; background: var(--text); }
+.hw-range { --fill: 0%; width: 180px; height: 4px; appearance: none; border-radius: 4px; background: linear-gradient(to right, var(--text) var(--fill), var(--line) var(--fill)); }
+.hw-range::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; cursor: pointer; background: var(--text); border: 2px solid var(--bg); }
+.hw-range:focus-visible { outline: 2px solid var(--text); outline-offset: 6px; }
+.hw-val { min-width: 74px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hw-cards { display: grid; gap: 8px; font-size: 13px; }
+.hw-actions { margin-top: 14px; }
+.hw-actions .saved { flex: 1; text-align: right; }
+.hw-actions button:disabled { opacity: .45; cursor: default; }
 .seg { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--line); }
 .seg button { padding: 5px 14px; border-radius: 8px; color: var(--muted); font-size: 13px; }
 .seg button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.15); }

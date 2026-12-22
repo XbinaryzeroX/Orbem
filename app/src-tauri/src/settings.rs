@@ -40,6 +40,24 @@ pub struct Settings {
     pub gguf_stall_seconds: u32,
     /// Free VRAM target for llama.cpp's automatic CPU/GPU split.
     pub gguf_gpu_margin_mib: u32,
+    /// Where GGUF models run: auto (GPU first, the rest on the CPU), gpu, cpu, or custom (layers per model).
+    pub hw_mode: String,
+    pub gguf_layers_by_model: std::collections::BTreeMap<String, u32>,
+    /// llama.cpp device names, e.g. CUDA0. Empty: every card.
+    pub hw_gpus: Vec<String>,
+    /// The most memory to use on each card, and in RAM. 0: no limit.
+    pub hw_gpu_limit_mib: u32,
+    pub hw_ram_limit_mib: u32,
+    /// RAM for keeping processed chats ready (llama.cpp's prompt cache).
+    pub hw_cache_ram_mib: u32,
+    /// auto (read from disk as needed), lock (never swapped out) or full (loaded completely).
+    pub hw_ram_mode: String,
+    /// 0: llama.cpp decides.
+    pub hw_threads: u32,
+    pub hw_priority: String,
+    /// The context window's memory: on the gpu or in ram, and its precision (f16, q8_0, q4_0).
+    pub hw_kv_place: String,
+    pub hw_kv_type: String,
     /// What the agent may do on its own (llama.cpp models): manual | accept_edits | plan | auto | bypass
     pub permission_mode: String,
     /// deepest thinking + helper agents (spawn_subagent)
@@ -150,6 +168,17 @@ impl Default for Settings {
             gguf_code_continuations: 2,
             gguf_stall_seconds: 90,
             gguf_gpu_margin_mib: 1536,
+            hw_mode: "auto".into(),
+            gguf_layers_by_model: Default::default(),
+            hw_gpus: vec![],
+            hw_gpu_limit_mib: 0,
+            hw_ram_limit_mib: 0,
+            hw_cache_ram_mib: 2048,
+            hw_ram_mode: "auto".into(),
+            hw_threads: 0,
+            hw_priority: "normal".into(),
+            hw_kv_place: "gpu".into(),
+            hw_kv_type: "q8_0".into(),
             permission_mode: "manual".into(),
             ultracode: false,
             fast_mode: false,
@@ -370,6 +399,25 @@ impl Settings {
         if !(512..=8192).contains(&self.gguf_gpu_margin_mib) {
             return Err("GPU headroom must be between 512 and 8,192 MiB".into());
         }
+        for (value, allowed, what) in [(&self.hw_mode, &["auto", "gpu", "cpu", "custom"][..], "where the model runs"), (&self.hw_ram_mode, &["auto", "lock", "full"], "how RAM is used"),
+            (&self.hw_priority, &["low", "normal", "high"], "the CPU priority"), (&self.hw_kv_place, &["gpu", "ram"], "where the context is kept"),
+            (&self.hw_kv_type, &["f16", "q8_0", "q4_0"], "the context precision")] {
+            if !allowed.contains(&value.as_str()) {
+                return Err(format!("{what} must be one of: {}", allowed.join(", ")));
+            }
+        }
+        if self.hw_gpu_limit_mib != 0 && self.hw_gpu_limit_mib < 1024 {
+            return Err("the GPU memory limit must be at least 1 GB, or 0 for no limit".into());
+        }
+        if self.hw_ram_limit_mib != 0 && self.hw_ram_limit_mib < 2048 {
+            return Err("the RAM limit must be at least 2 GB, or 0 for no limit".into());
+        }
+        if self.hw_cache_ram_mib > 131_072 || self.hw_threads > 512 || self.gguf_layers_by_model.values().any(|&n| n > 999) {
+            return Err("choose at most 128 GB of chat cache, 512 CPU threads and 999 GPU layers".into());
+        }
+        if self.hw_gpus.iter().any(|g| g.is_empty() || !g.chars().all(|c| c.is_ascii_alphanumeric())) {
+            return Err("unknown graphics card".into());
+        }
         if !(25..=95).contains(&self.compact_percent) {
             return Err("auto-compact threshold must be between 25% and 95%".into());
         }
@@ -410,9 +458,16 @@ impl Settings {
         self.gguf_ctx_by_model.get(name).copied().filter(|&c| c >= 2048).map(|c| c.min(max)).unwrap_or(default)
     }
 
+    /// Layers on the GPU for the selected GGUF model, used when `hw_mode` is custom.
+    pub fn gguf_layers_now(&self) -> u32 {
+        Path::new(&self.gguf_path).file_name().and_then(|n| n.to_str()).and_then(|n| self.gguf_layers_by_model.get(n)).copied().unwrap_or(0)
+    }
+
     pub fn model_key(&self) -> String {
         if self.model_choice == "gguf" {
-            format!("gguf|{}|{}|{}|fast={}|margin={}", self.project_root, self.gguf_path, self.gguf_ctx_now(), self.fast_mode, self.gguf_gpu_margin_mib)
+            let layers = if self.hw_mode == "custom" { self.gguf_layers_now() } else { 0 };
+            format!("gguf|{}|{}|{}|fast={}|margin={}|{}|{layers}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}", self.project_root, self.gguf_path, self.gguf_ctx_now(), self.fast_mode, self.gguf_gpu_margin_mib,
+                self.hw_mode, self.hw_gpus, self.hw_gpu_limit_mib, self.hw_ram_limit_mib, self.hw_cache_ram_mib, self.hw_ram_mode, self.hw_threads, self.hw_priority, self.hw_kv_place, self.hw_kv_type)
         } else if self.model_choice == "diffusion" {
             format!("diffusion|{}|{}|{}|{:.2}", self.project_root, self.python_path, self.diffusion_path, self.max_vram_fraction)
         } else {
@@ -469,6 +524,30 @@ mod tests {
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).gguf_ctx_now(), 1_048_576);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hardware_choices_are_checked_and_reload_the_model() {
+        let base = Settings { model_choice: "gguf".into(), ..Default::default() };
+        let changes: [fn(&mut Settings); 11] = [|s| s.hw_mode = "cpu".into(), |s| s.hw_gpus = vec!["CUDA1".into()], |s| s.hw_gpu_limit_mib = 4096,
+            |s| s.hw_ram_limit_mib = 8192, |s| s.hw_cache_ram_mib = 0, |s| s.hw_ram_mode = "lock".into(), |s| s.hw_threads = 4, |s| s.hw_priority = "low".into(),
+            |s| s.hw_kv_place = "ram".into(), |s| s.hw_kv_type = "f16".into(), |s| s.hw_mode = "gpu".into()];
+        for (i, change) in changes.iter().enumerate() {
+            let mut s = base.clone();
+            change(&mut s);
+            s.validate().unwrap();
+            assert_ne!(s.model_key(), base.model_key(), "change {i}");
+        }
+        let bad: [fn(&mut Settings); 6] = [|s| s.hw_mode = "tpu".into(), |s| s.hw_gpu_limit_mib = 100, |s| s.hw_ram_limit_mib = 500, |s| s.hw_threads = 9999,
+            |s| s.hw_gpus = vec!["--model x".into()], |s| s.hw_kv_type = "q2".into()];
+        for (i, change) in bad.iter().enumerate() {
+            let mut s = base.clone();
+            change(&mut s);
+            assert!(s.validate().is_err(), "bad value {i}");
+        }
+        // settings files from before these choices keep working as they did
+        let old: Settings = serde_json::from_str(r#"{"model_choice":"gguf","gguf_gpu_margin_mib":2048}"#).unwrap();
+        assert_eq!((old.hw_mode.as_str(), old.hw_cache_ram_mib, old.gguf_gpu_margin_mib), ("auto", 2048, 2048));
     }
 
     #[test]

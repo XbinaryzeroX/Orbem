@@ -108,22 +108,30 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
         g.slot_conv = None;
         // Never restore a 1M slot snapshot into a 64K window.
         let model = Path::new(&s.gguf_path).file_stem().and_then(|n| n.to_str()).unwrap_or("model");
-        g.slot_model = format!("{model}-ctx{}", s.gguf_ctx_now());
+        // Nor one saved with another precision.
+        let kv = if s.hw_kv_type == "q8_0" { String::new() } else { format!("-{}", s.hw_kv_type) };
+        g.slot_model = format!("{model}-ctx{}{kv}", s.gguf_ctx_now());
     }
+    // GPU, CPU and RAM choices. Looking at the graphics cards takes a moment, so only when a setting needs it.
+    let gpus = if crate::hardware::needs_gpus(s) { crate::hardware::gpus(&exe) } else { vec![] };
+    let plan = match crate::hardware::plan(s, &gpus, crate::hardware::model_mib(Path::new(&s.gguf_path)), crate::hardware::has_load_mode(&exe, s)) {
+        Ok(p) => p,
+        Err(e) => return engine.set_error(e),
+    };
+    if engine.inner.lock().unwrap().epoch != epoch {
+        return; // started again or stopped meanwhile
+    }
+    let log_from = std::fs::metadata(&engine.log_path).map_or(0, |m| m.len());
     let mut cmd = Command::new(&exe);
-    // context window: this model's setting; the cache is 8-bit (half the memory of 16-bit, no
-    // measurable change in answers), and past the trained length YaRN stretches the model
+    // context window: this model's setting; its memory is 8-bit unless chosen otherwise (half the memory of
+    // 16-bit, no measurable change in answers), and past the trained length YaRN stretches the model
     let ctx = s.gguf_ctx_now();
     let (trained, ..) = crate::models::gguf_ctx_limits(Path::new(&s.gguf_path));
     cmd.args(["-m", &s.gguf_path, "--host", "127.0.0.1", "--port", &port.to_string(), "-c", &ctx.to_string(),
-              "-ctk", "q8_0", "-ctv", "q8_0", "--fit", "on", "--jinja", "--no-webui"]);
-    // Let llama.cpp fit layers to currently free GPU memory, leaving desktop
-    // headroom. Bound its extra host prompt cache separately from the KV window.
-    cmd.args(["--fit-target", &s.gguf_gpu_margin_mib.to_string(), "--cache-ram", "2048"]);
-    // Newer llama.cpp builds report "offloaded N/M layers" only at this level (see parse_offload).
-    if !cfg!(windows) {
-        cmd.args(["-lv", "4"]);
-    }
+              "--jinja", "--no-webui"]);
+    cmd.args(&plan.args);
+    // Newer llama.cpp builds report layers and memory only at this level (see parse_offload, parse_use).
+    cmd.args(["-lv", "4"]);
     // Slot 0 keeps the conversation and compaction, slot 1 serves helpers.
     cmd.args(["-np", "2", "--kv-unified"]);
     // processed history can be saved to disk and loaded back (see slot_switch)
@@ -174,6 +182,7 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
 
     // wait for the model to load, then report where it runs
     let me = Arc::clone(engine);
+    let s = s.clone();
     std::thread::spawn(move || {
         me.handle(epoch, json!({"ev": "loading"}));
         let t0 = Instant::now();
@@ -185,14 +194,28 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
             if let Ok(mut r) = ureq::get(&url).call() {
                 if r.body_mut().read_to_string().is_ok_and(|b| b.contains("\"ok\"")) {
                     let tail: String = me.inner.lock().unwrap().tail.iter().cloned().collect::<Vec<_>>().join("\n");
-                    let log = std::fs::read_to_string(&me.log_path).unwrap_or_default();
+                    // only what this start wrote (the log can also have been cleared since)
+                    let log = std::fs::read(&me.log_path).unwrap_or_default();
+                    let log = String::from_utf8_lossy(log.get(log_from as usize..).unwrap_or(&log)).into_owned();
                     let off = parse_offload(&log).or_else(|| parse_offload(&tail));
+                    let used = crate::hardware::parse_use(&log);
+                    if let Err(e) = used.check(&s, plan.cache_mib) {
+                        if me.inner.lock().unwrap().epoch == epoch {
+                            me.stop_process("over the memory limit");
+                            me.set_error(e);
+                        }
+                        return;
+                    }
                     let device = match off {
+                        // without a GPU, llama.cpp still counts its layers as offloaded
+                        _ if s.hw_mode == "cpu" || (used.ram > 0.0 && used.gpu() == 0.0) => "CPU (no GPU used)".to_string(),
                         Some((a, b)) if a >= b => "cuda:0 (all layers on the GPU)".to_string(),
                         Some((a, b)) => format!("GPU + CPU: {a} of {b} layers on the GPU, the rest on the CPU"),
                         None => "GPU + CPU (llama.cpp fit)".to_string(),
                     };
+                    let gb = |mib: f64| (used.ram > 0.0 || used.gpu() > 0.0).then_some((mib / 102.4).round() / 10.0);
                     me.handle(epoch, json!({"ev": "loaded", "device": device, "quantization": format!("GGUF (llama.cpp)"),
+                                            "vram_allocated_gb": gb(used.gpu()), "ram_gb": gb(used.ram), "layers": off.map(|(_, b)| b),
                                             "load_seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
                     return;
                 }

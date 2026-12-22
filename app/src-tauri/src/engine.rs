@@ -29,6 +29,9 @@ pub struct ModelStatus {
     pub quantization: Option<String>,
     pub vram_allocated_gb: Option<f64>,
     pub vram_total_gb: Option<f64>,
+    /// llama.cpp: what the model takes in RAM, and how many layers it has
+    pub ram_gb: Option<f64>,
+    pub layers: Option<u64>,
     pub load_seconds: Option<f64>,
     pub torch: Option<String>,
     pub error: Option<String>,
@@ -331,9 +334,11 @@ impl Engine {
             g.child = None;
             g.stdin = None;
             let last = g.tail.back().cloned().unwrap_or_default();
+            let loading = g.llama_port.is_some() && matches!(g.status.state.as_str(), "starting" | "loading");
             let msg = format!(
-                "The inference process exited unexpectedly ({}). Last output: {last}",
-                code.unwrap_or_else(|| "no exit code".into())
+                "The inference process exited unexpectedly ({}). Last output: {last}{}",
+                code.unwrap_or_else(|| "no exit code".into()),
+                if loading { ". If you just changed Settings → GPU, CPU & RAM, choose Reset there" } else { "" }
             );
             g.status.state = "error".into();
             g.status.error = Some(msg.clone());
@@ -367,6 +372,8 @@ impl Engine {
                 st.quantization = v["quantization"].as_str().map(str::to_string);
                 st.vram_allocated_gb = v["vram_allocated_gb"].as_f64();
                 st.vram_total_gb = v["vram_total_gb"].as_f64();
+                st.ram_gb = v["ram_gb"].as_f64();
+                st.layers = v["layers"].as_u64();
                 st.load_seconds = v["load_seconds"].as_f64();
                 st.torch = v["torch"].as_str().map(str::to_string);
                 drop(g);

@@ -98,6 +98,11 @@ fails with a clear message.
 - **Loops are stopped** (llama.cpp models): when the model keeps writing the same thoughts, in its answer, its thinking or a
   file, Orbem stops it, removes the repeats and has it check something concrete with more varied word choice. After four
   loops in one reply it stops and tells you what it knows and what it needs.
+- **GPU, CPU & RAM** (llama.cpp models, in Settings): run a model on the GPU, the CPU or both, or choose its GPU layers yourself.
+  - Limit its GPU memory and RAM, and set CPU threads and priority. A model that needs more RAM than the limit isn't loaded.
+  - Bars show what is in use now and what the loaded model takes. **Unload model** gives the memory back. **Reset** returns to
+    automatic.
+  - On Windows, Automatic can't see GPU memory used by other apps. Set a GPU limit if you run games or other models beside it.
 - **In every chat:** `@` attaches a file from the chat's folder, and **Branch**
   continues from an earlier reply in a new chat (a Code chat without a project gets a copy of its files).
 - **Look: "Mono glass".** The UI is black and white only. The window is transparent, and Windows 11's **Acrylic**

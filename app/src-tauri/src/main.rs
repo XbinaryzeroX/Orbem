@@ -7,6 +7,7 @@ mod compact;
 mod db;
 mod engine;
 mod git;
+mod hardware;
 mod inference;
 mod llama;
 mod markdown;
@@ -1418,6 +1419,27 @@ fn model_status(state: State<'_, AppState>) -> ModelStatus {
     state.engine.status()
 }
 
+/// What this machine has and what is in use, for Settings → GPU, CPU & RAM.
+#[tauri::command]
+async fn hardware_info(state: State<'_, AppState>) -> R<Value> {
+    let exe = llama::server_exe(&state.settings.lock().unwrap().project_root);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (total, free) = hardware::ram();
+        json!({"gpus": hardware::gpus(&exe), "gpu_used": hardware::gpu_used(), "ram_total_mib": total, "ram_free_mib": free, "threads": hardware::threads()})
+    }).await.map_err(|e| e.to_string())
+}
+
+/// Gives the model's GPU memory and RAM back until it is loaded again.
+#[tauri::command]
+fn unload_model(state: State<'_, AppState>) -> R<()> {
+    if state.engine.active_conversation().is_some() || state.compact_cancel.lock().unwrap().is_some() {
+        return Err("wait for this reply to finish or press Stop before unloading the model".into());
+    }
+    state.engine.stop_process("model unloaded");
+    state.engine.emit_status();
+    Ok(())
+}
+
 #[tauri::command]
 fn reload_model(state: State<'_, AppState>) {
     let s = state.settings.lock().unwrap().clone();
@@ -2103,6 +2125,8 @@ fn main() {
             save_settings,
             model_status,
             reload_model,
+            hardware_info,
+            unload_model,
             render_markdown,
             code_css,
             usage_stats,

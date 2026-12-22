@@ -2348,6 +2348,7 @@ function renderStatus() {
   renderModelBtn();
   if (!ui.panel.hidden) renderStatusPanel();
   if (state.view === "settings" && state.settingsSection === "model") renderModelStatusTable();
+  if (state.view === "settings" && state.settingsSection === "hardware") { renderHardwareUse(); if (s.state === "ready" || s.state === "stopped" || s.state === "error") refreshHardware(); }
 }
 function statusTable(s) {
   const row = (k, v) => (v == null || v === "" ? "" : `<dt>${k}</dt><dd>${esc(v)}</dd>`);
@@ -2355,7 +2356,7 @@ function statusTable(s) {
     ${row("State", s.state)}${row("Model", s.model)}${row("Adapter", s.adapter || "none (base model)")}
     ${row("Inference device", s.device || (s.state === "ready" ? "unknown" : "not loaded yet"))}
     ${row("Weights", s.quantization)}
-    ${row("GPU memory", s.vram_allocated_gb != null ? `${s.vram_allocated_gb} GB used by the model of ${s.vram_total_gb} GB` : "")}
+    ${row("GPU memory", s.vram_allocated_gb != null ? `${s.vram_allocated_gb} GB used by the model${s.vram_total_gb != null ? ` of ${s.vram_total_gb} GB` : ""}` : "")}${row("RAM", s.ram_gb != null ? `${s.ram_gb} GB used by the model` : "")}
     ${row("Load time", s.load_seconds != null ? s.load_seconds + " s" : "")}${row("Runtime", s.backend)}${row("PyTorch", s.torch)}
     ${row("Model folder", s.model_path)}${row("Log file", s.log_path)}</dl>
     ${s.log_tail && s.log_tail.length && s.state === "error" ? `<pre class="log">${esc(s.log_tail.join("\n"))}</pre>` : ""}`;
@@ -2378,7 +2379,7 @@ const SECTIONS = [
   { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" },
   { grp: "App" }, { id: "general", label: "General", icon: "gear" }, { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
-  { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" },
+  { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" }, { id: "hardware", label: "GPU, CPU & RAM", icon: "chart" },
   { grp: "Data & Privacy" }, { id: "import", label: "Import", icon: "export" }, { id: "archived", label: "Archived chats", icon: "archive" },
   { id: "storage", label: "Device storage", icon: "folder" }, { id: "data", label: "Data controls", icon: "database" }, { id: "usage", label: "Usage", icon: "chart" },
   { grp: "Integrations" }, { id: "plugins", label: "Plugins", icon: "plug" }, { id: "connectors", label: "Connectors", icon: "plug" }, { id: "browser", label: "Browser", icon: "globe" },
@@ -2438,8 +2439,7 @@ async function renderSettingsSection() {
         `<input aria-label="Model stall timeout in seconds" class="input" style="width:110px" type="number" min="15" max="900" data-num="gguf_stall_seconds" value="${s.gguf_stall_seconds}">`) +
       srow("Auto-compact at (%)", "With /autocompact on, Orbem can summarize between tool steps and before the next message. It keeps your current request.",
         `<input aria-label="Auto-compact percentage" class="input" style="width:110px" type="number" min="25" max="95" data-num="compact_percent" value="${s.compact_percent}">`) +
-      srow("GGUF GPU headroom (MiB)", "Memory llama.cpp aims to leave free when fitting model layers. Increase if other apps need more VRAM. Changing this reloads the model.",
-        `<input aria-label="GGUF GPU headroom in MiB" class="input" style="width:110px" type="number" min="512" max="8192" data-num="gguf_gpu_margin_mib" value="${s.gguf_gpu_margin_mib}">`) +
+      srow("GPU, CPU and RAM", "Where the model runs and how much memory it may use", `<button class="ghost" id="model-hw">Open</button>`) +
       srow("Use my trained adapter", `${esc(adapterName(s))} on top of Granite-4.2-8B. Off = the base model (about 2× faster).`, sw("use_adapter", s.use_adapter)) +
       srow("Effort", "Low = quick, short. Medium = as trained. High/Max = Granite's thinking mode, longer answers, slower. Saved immediately.",
         seg("effort", s.effort || "medium", EFFORTS.map(([v, l]) => [v, l]))) +
@@ -2452,6 +2452,8 @@ async function renderSettingsSection() {
       srow("Python executable", "The project's .venv", `<input class="input" data-path="python_path" value="${esc(s.python_path)}">`, true) +
       srow("GPU memory share", "0.3–0.98. Prevents Windows from silently spilling GPU memory into system RAM.", `<input class="input" style="width:110px" type="number" min="0.3" max="0.98" step="any" data-num="max_vram_fraction" value="${s.max_vram_fraction}">`) +
       `<div class="row" style="justify-content:flex-end;margin-top:14px"><span class="saved" id="model-saved"></span><button class="ghost" id="model-reload">${icon("regen")} Reload model</button><button class="primary" id="model-save">Save</button></div>`;
+  } else if (sec === "hardware") {
+    html = hardwarePage(head);
   } else if (sec === "appearance") {
     html = head("Appearance", "") +
       srow("Theme", "", seg("theme", s.theme, [["dark", "Dark"], ["light", "Light"], ["system", "System"]])) +
@@ -2606,10 +2608,93 @@ async function renderSettingsSection() {
   body.innerHTML = `<div class="inner">${html}</div>`;
   hydrateIcons(body);
   if (sec === "model") renderModelStatusTable();
+  if (sec === "hardware") { renderHardwareUse(); refreshHardware(); }
   if (sec === "personalization") { const ci = $("#ci"); const upd = () => ($("#ci-count").textContent = `${ci.value.length} / 4000`); ci.oninput = upd; upd(); }
 }
 function adapterName(s) { const parts = (s.adapter_path || "").split(/[\\/]/).filter(Boolean); return (parts.at(-1) === "adapter" ? parts.at(-2) : parts.at(-1)) || "adapter"; }
 function renderModelStatusTable() { const t = $("#model-status-table"); if (t) t.innerHTML = statusTable(state.status); }
+
+// ---------------------------------------------------------------- settings: GPU, CPU & RAM
+// Changes wait in hw.draft until Save, because every one of them reloads the model.
+const HW_DEFAULTS = { hw_mode: "auto", hw_gpus: [], hw_gpu_limit_mib: 0, gguf_gpu_margin_mib: 1536, hw_ram_limit_mib: 0, hw_cache_ram_mib: 2048, hw_ram_mode: "auto", hw_threads: 0, hw_priority: "normal", hw_kv_place: "gpu", hw_kv_type: "q8_0" };
+const hw = { info: null, draft: {}, asking: false };
+const hwGb = (mib) => `${(mib / 1024).toFixed(1).replace(/\.0$/, "")} GB`;
+const hwFill = (v, min, max) => `${((v - min) / (max - min || 1)) * 100}%`;
+const hwLayers = () => (hw.draft.layers ?? (state.settings.gguf_layers_by_model || {})[fileName(state.settings.gguf_path || "")] ?? 0);
+const HW_SLIDERS = {   // what a slider's value means in words
+  hw_gpu_limit_mib: (v) => (v ? hwGb(v) : "No limit"), gguf_gpu_margin_mib: hwGb, hw_ram_limit_mib: (v) => (v ? hwGb(v) : "No limit"),
+  hw_cache_ram_mib: (v) => (v ? hwGb(v) : "Off"), hw_threads: (v) => (v ? `${v} of ${hw.info?.threads || "?"}` : "Automatic"),
+};
+function hardwarePage(head) {
+  const v = { ...HW_DEFAULTS, ...state.settings, ...hw.draft }, i = hw.info, gguf = state.settings.model_choice === "gguf";
+  const pick = (key, opts) => `<span class="seg" data-hw="${key}">${opts.map(([o, l]) => `<button data-v="${o}" class="${o === v[key] ? "on" : ""}" aria-pressed="${o === v[key]}">${l}</button>`).join("")}</span>`;
+  // the first step after 0 ("no limit") is the smallest useful one
+  const slide = (key, label, min, max, step) => `<input type="range" class="hw-range" aria-label="${label}" data-hw-range="${key}" min="${min}" max="${Math.max(max, v[key])}" step="${step}" value="${v[key]}" style="--fill:${hwFill(v[key], min, Math.max(max, v[key]))}"><output class="hw-val">${HW_SLIDERS[key](v[key])}</output>`;
+  const gpus = i?.gpus || [], cardMax = Math.max(0, ...gpus.map((g) => g.total_mib)) || 24576, cpu = v.hw_mode === "cpu";
+  const where = { auto: "Uses the GPU first and puts what doesn't fit on the CPU. Best for most models.", gpu: "Fastest, but the whole model and its context have to fit in GPU memory.",
+    cpu: "Leaves the GPU free for games and other apps. Much slower.", custom: "You decide how many of the model's layers go on the GPU." }[v.hw_mode];
+  return head("GPU, CPU & RAM", "Decide what your models may use on this computer. For GGUF models (llama.cpp).") +
+    (gguf ? "" : `<p class="muted">You're using a different engine now, so these choices apply when you pick a GGUF model.</p>`) +
+    `<div id="hw-use" aria-live="polite"></div>` +
+    srow("Run the model on", where, pick("hw_mode", [["auto", "Automatic"], ["gpu", "GPU only"], ["cpu", "CPU only"], ["custom", "Custom"]])) +
+    (v.hw_mode === "custom" ? srow("Layers on the GPU", `For ${esc(currentModel()?.label || "this model")}${state.status.layers ? `, which has ${state.status.layers} layers` : ""}. More layers are faster and need more GPU memory. The rest runs on the CPU.`,
+      `<input aria-label="Layers on the GPU" class="input" style="width:110px" type="number" min="0" max="999" id="hw-layers" value="${hwLayers()}">`) : "") +
+    (gpus.length > 1 && !cpu ? srow("Graphics cards", "Choose which ones to use. None selected means all of them.",
+      `<span class="hw-cards">${gpus.map((g) => `<label><input type="checkbox" data-hw-gpu="${esc(g.id)}"${v.hw_gpus.includes(g.id) ? " checked" : ""}> ${esc(g.name)} <small class="muted">${esc(g.id)}, ${hwGb(g.total_mib)}</small></label>`).join("")}</span>`) : "") +
+    (cpu ? "" : srow("GPU memory limit", v.hw_mode === "auto" ? `The most a model may take${gpus.length > 1 ? " on each card" : ""}. What doesn't fit runs on the CPU.` : "A model that needs more than this isn't loaded.", slide("hw_gpu_limit_mib", "GPU memory limit", 0, cardMax, 512))) +
+    (v.hw_mode === "auto" ? srow("Keep free on the GPU", "Room for your desktop and other apps", slide("gguf_gpu_margin_mib", "GPU memory to keep free", 512, 8192, 256)) : "") +
+    srow("RAM limit", "The most a model may take. The chat cache shrinks first. A model that still needs more isn't loaded.", slide("hw_ram_limit_mib", "RAM limit", 0, i?.ram_total_mib || 65536, 1024)) +
+    srow("Chat cache in RAM", "Keeps recent chats ready, so going back to one is quicker", slide("hw_cache_ram_mib", "Chat cache in RAM", 0, 32768, 512)) +
+    srow("How the model uses RAM", { auto: "Reads the model from disk as needed. Your system can take the RAM back.", lock: "Keeps the model in RAM so it never slows down after a break. Other apps can't use that RAM.", full: "Copies the whole model into RAM first. Slower to load; helps with slow disks." }[v.hw_ram_mode],
+      pick("hw_ram_mode", [["auto", "As needed"], ["lock", "Keep in RAM"], ["full", "Load fully"]])) +
+    (cpu ? "" : srow("Keep the context on", "The context window is the model's memory of your chat. In RAM it leaves more GPU memory for the model, but replies get slower.", pick("hw_kv_place", [["gpu", "GPU"], ["ram", "RAM"]]))) +
+    srow("Context precision", "Small needs half as much memory as Balanced and can make long chats less accurate. Full needs twice as much.", pick("hw_kv_type", [["q4_0", "Small"], ["q8_0", "Balanced"], ["f16", "Full"]])) +
+    srow("CPU threads", "How much of the processor a model may use. Fewer threads leave more for other apps.", slide("hw_threads", "CPU threads", 0, i?.threads || 16, 1)) +
+    srow("CPU priority", "Low keeps this computer responsive while a model works", pick("hw_priority", [["low", "Low"], ["normal", "Normal"], ["high", "High"]])) +
+    `<div class="row hw-actions"><button class="ghost" id="hw-reset">Reset</button><button class="ghost" id="hw-unload"></button><span class="saved" id="hw-saved"></span><button class="primary" id="hw-save">Save and reload model</button></div>`;
+}
+const hwChanged = () => Object.keys(hw.draft).length > 0;
+function hwSet(key, value) {
+  const same = JSON.stringify(value) === JSON.stringify(key === "layers" ? (state.settings.gguf_layers_by_model || {})[fileName(state.settings.gguf_path || "")] ?? 0 : state.settings[key] ?? HW_DEFAULTS[key]);
+  if (same) delete hw.draft[key]; else hw.draft[key] = value;
+  renderHardwareUse();
+}
+/// Bars for what is in use now, what the loaded model takes, and the state of the buttons.
+function renderHardwareUse() {
+  const box = $("#hw-use"), i = hw.info, st = state.status;
+  if (!box) return;
+  const bar = (name, used, total) => `<div class="hw-bar"><div><b>${esc(name)}</b><span class="muted">${used == null ? hwGb(total) : `${hwGb(used)} of ${hwGb(total)} in use`}</span></div>${used == null ? "" : `<i role="img" aria-label="${Math.round((used / total) * 100)}% in use"><u style="width:${Math.min(100, (used / total) * 100)}%"></u></i>`}</div>`;
+  const loaded = st.state === "ready" || st.state === "generating", busy = st.state === "starting" || st.state === "loading";
+  const nvidia = (i?.gpus || []).filter((g) => g.id.startsWith("CUDA"));
+  const takes = loaded && st.ram_gb != null ? `${st.vram_allocated_gb} GB of GPU memory and ${st.ram_gb} GB of RAM` : "";
+  box.innerHTML = (i ? i.gpus.map((g) => bar(g.name, nvidia.length === i.gpu_used.length && nvidia.includes(g) ? i.gpu_used[nvidia.indexOf(g)] : null, g.total_mib)).join("")
+      + (i.gpus.length ? "" : `<p class="muted">llama.cpp found no graphics card it can use, so models run on the CPU.</p>`)
+      + (i.ram_total_mib ? bar("RAM", i.ram_total_mib - i.ram_free_mib, i.ram_total_mib) : "") : `<p class="muted">Checking this computer…</p>`)
+    + `<p class="muted">${st.state === "error" ? `<span class="error">${esc(st.error || "Model error")}</span>` : loaded ? `${esc(st.model || "The model")} is loaded${takes ? ` and takes ${takes}` : ""}. ${esc(st.device || "")}` : busy ? "Loading the model…" : "No model is loaded."}</p>`;
+  const un = $("#hw-unload"), save = $("#hw-save");
+  un.textContent = loaded ? "Unload model" : "Load model";
+  un.disabled = busy;
+  save.disabled = !hwChanged();
+  if (hwChanged()) $("#hw-saved").textContent = "";
+}
+async function refreshHardware() {
+  if (hw.asking) return;
+  hw.asking = true;
+  const first = !hw.info;
+  try { hw.info = await invoke("hardware_info"); } catch { /* the page works without the bars */ } finally { hw.asking = false; }
+  if (state.view !== "settings" || state.settingsSection !== "hardware") return;
+  if (first && hw.info) renderSettingsSection(); else renderHardwareUse();   // the first answer also sets the sliders' ranges
+}
+async function saveHardware() {
+  const { layers, ...patch } = hw.draft;
+  if (layers != null) patch.gguf_layers_by_model = { ...(state.settings.gguf_layers_by_model || {}), [fileName(state.settings.gguf_path || "")]: layers };
+  try {
+    const r = await saveSettings(patch);
+    hw.draft = {};
+    renderHardwareUse();
+    $("#hw-saved").textContent = r.reloaded ? "Saved. Reloading the model…" : "Saved";
+  } catch { /* saveSettings showed why */ }
+}
 
 const settingsBody = $("#settings-body");
 settingsBody.addEventListener("change", async (e) => {
@@ -2620,6 +2705,17 @@ settingsBody.addEventListener("change", async (e) => {
 });
 let plFilterTimer;
 settingsBody.addEventListener("input", (e) => {
+  const range = e.target.dataset.hwRange;
+  if (range) {
+    let n = Number(e.target.value);
+    const least = { hw_gpu_limit_mib: 1024, hw_ram_limit_mib: 2048 }[range];
+    if (n && least && n < least) n = least;
+    e.target.nextElementSibling.textContent = HW_SLIDERS[range](n);
+    e.target.style.setProperty("--fill", hwFill(n, Number(e.target.min), Number(e.target.max)));
+    return hwSet(range, n);
+  }
+  if (e.target.id === "hw-layers") return hwSet("layers", Math.max(0, Math.min(999, Math.round(Number(e.target.value) || 0))));
+  if (e.target.dataset.hwGpu) return hwSet("hw_gpus", [...settingsBody.querySelectorAll("[data-hw-gpu]:checked")].map((c) => c.dataset.hwGpu));
   if (e.target.id === "pl-q") {
     clearTimeout(plFilterTimer);
     plFilterTimer = setTimeout(async () => {
@@ -2704,6 +2800,12 @@ settingsBody.addEventListener("click", async (e) => {
     await saveSettings({ [key]: !t.classList.contains("on") }).catch(() => {});
     return renderSettingsSection();
   }
+  const hwSeg = t.closest("[data-hw]");
+  if (hwSeg && t.dataset.v) {
+    hwSet(hwSeg.dataset.hw, t.dataset.v);
+    await renderSettingsSection();
+    return settingsBody.querySelector(`[data-hw="${hwSeg.dataset.hw}"] [data-v="${t.dataset.v}"]`)?.focus();
+  }
   const segEl = t.closest("[data-seg]");
   if (segEl && t.dataset.v) { await saveSettings({ [segEl.dataset.seg]: t.dataset.v }).catch(() => {}); return renderSettingsSection(); }
   switch (t.id) {
@@ -2740,6 +2842,12 @@ settingsBody.addEventListener("click", async (e) => {
       return;
     }
     case "model-reload": return invoke("reload_model");
+    case "model-hw": return openSettings("hardware");
+    case "hw-save": return saveHardware();
+    case "hw-reset": for (const [k, d] of Object.entries(HW_DEFAULTS)) hwSet(k, d); return renderSettingsSection();
+    case "hw-unload":
+      try { await invoke(["ready", "generating"].includes(state.status.state) ? "unload_model" : "reload_model"); } catch (err) { showNote(errText(err), true); }
+      return;
     case "d-export": {
       try { const path = await invoke("export_all"); showNote(`Saved to ${path}`); invoke("reveal_path", { path }).catch(() => {}); } catch (err) { showNote(errText(err), true); }
       return;
