@@ -7,7 +7,8 @@ Built and tested on Ubuntu 24.04 (x64) with an NVIDIA GPU. The same source build
 1. Install the libraries it needs:
 
    ```bash
-   sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 librsvg2-common xdg-utils
+   sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 librsvg2-common xdg-utils \
+     xdotool at-spi2-core python3-gi gir1.2-atspi-2.0
    ```
 
 2. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux)
@@ -26,6 +27,14 @@ sudo apt install build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev lib
 cd app/src-tauri && cargo build --release
 ```
 
+## PC control
+
+It works on X11 desktops (not Wayland), with the same safety rules as on Windows. Orbem reads buttons and fields through
+AT-SPI, the Linux accessibility service. Apps that were open before PC control was first used may need to be reopened.
+If an app doesn't say what is in its window, Orbem asks before every click and before typing there, also in Bypass mode.
+
+To test it, use a spare X server, because it moves the real mouse: see `live_pc` in `src-tauri/src/pc_linux.rs`.
+
 ## Not available on Linux
 
-PC control, dictation, read aloud and live voice depend on Windows. `update.cmd` only updates the Windows app.
+Dictation, read aloud and live voice depend on Windows. `update.cmd` only updates the Windows app.

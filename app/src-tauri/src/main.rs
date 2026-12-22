@@ -19,8 +19,9 @@ mod mcp;
 #[cfg(windows)]
 mod pc;
 #[cfg(not(windows))]
-#[path = "pc_unsupported.rs"]
+#[path = "pc_linux.rs"]
 mod pc;
+mod pc_rules;
 mod platform;
 mod site;
 mod terminal;
@@ -229,7 +230,7 @@ fn model_sees_images(s: &Settings) -> bool {
 
 /// PC control for a reply: None = off, Some(vision) = on, and whether the model can look at screenshots.
 pub(crate) fn pc_control(s: &Settings) -> Option<bool> {
-    (cfg!(windows) && s.pc_control && s.model_choice == "gguf").then(|| model_sees_images(s))
+    (s.pc_control && s.model_choice == "gguf").then(|| model_sees_images(s))
 }
 
 const MAX_FILES: usize = 10;

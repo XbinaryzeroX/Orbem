@@ -1423,7 +1423,7 @@ mod tests {
         c.pc = Some(false);
         c.web = false;
         let on = names(&prepare(&c, &mut vec![], Tools::Chat));
-        assert!(on.contains(&"pc_click".to_string()) == cfg!(windows) && !on.contains(&"web_search".to_string()), "web search stays off");
+        assert!(on.contains(&"pc_click".to_string()) && !on.contains(&"web_search".to_string()), "web search stays off");
         assert!(!names(&prepare(&c, &mut vec![], Tools::Research)).iter().any(|n| n.starts_with("pc_")));
         // only the newest three screenshots stay in the conversation
         let mut m = vec![];

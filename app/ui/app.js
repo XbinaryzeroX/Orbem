@@ -7,7 +7,7 @@ const { listen } = window.__TAURI__.event;
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-// Linux (WebKitGTK): no speech synthesis, PC control or cheap glass blur
+// Linux (WebKitGTK): no speech synthesis or cheap glass blur
 const onLinux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
 if (onLinux) document.documentElement.dataset.platform = "linux";
 const hasSpeech = "speechSynthesis" in window;
@@ -773,7 +773,6 @@ function renderPermBtn() {
 }
 // ---- PC control: the model opens apps, clicks and types on this PC (src-tauri/src/pc.rs)
 function renderPcBtn() {
-  if (onLinux) { $("#pc-btn").hidden = true; document.body.dataset.pc = "off"; return; }
   const b = $("#pc-btn"), on = !!state.settings.pc_control, can = agentModel();
   document.body.dataset.pc = on && can ? "on" : "off";
   b.innerHTML = `${icon("cpu")}<span>${on ? "PC on" : "PC"}</span>`;
@@ -789,7 +788,7 @@ async function setPcControl(on) {
     "Orbem can then open apps and websites, read what windows show, click, type and press keys, in any chat you ask.\n\n" +
     "• It asks once at the start of each task (not in Bypass mode).\n" +
     "• It always asks before buttons like Delete, Send, Buy or Install, and before sending messages.\n" +
-    "• It can't use Orbem's own window, Windows Security or password fields.\n" +
+    `• It can't use Orbem's own window, ${onLinux ? "password windows" : "Windows Security"} or password fields.\n` +
     "• Press Esc at any time, in any app, to stop it.\n\n" +
     "Local models make mistakes, and text on a web page can try to mislead them. Keep an eye on it, and don't leave private or banking windows open." }) === null) return;
   await saveSettings({ pc_control: on }).catch(() => {});
@@ -2249,7 +2248,7 @@ async function renderSettingsSection() {
     html = head("General", "") +
       srow("When the app starts", "Open a new chat, or the chat you used last", seg("open_at_start", s.open_at_start || "home", [["home", "New chat"], ["last", "Last chat"]])) +
       srow("Send with Enter", "Off: Enter adds a new line and Ctrl+Enter sends", sw("send_with_enter", s.send_with_enter !== false)) +
-      (onLinux ? "" : srow("PC control", "Let the model open apps, click and type on this PC when you ask. Esc stops it.", `<button class="switch${s.pc_control ? " on" : ""}" id="g-pc" role="switch" aria-checked="${!!s.pc_control}"></button>`)) +
+      srow("PC control", "Let the model open apps, click and type on this PC when you ask. Esc stops it.", `<button class="switch${s.pc_control ? " on" : ""}" id="g-pc" role="switch" aria-checked="${!!s.pc_control}"></button>`) +
       srow("Chat list", "Show or hide the chat list next to the icon rail (Ctrl+B)", `<button class="ghost" id="g-pins">Show / hide</button>`) +
       srow("Start-up tips", "Suggested prompts on the home screen when you have no chats", "");
   } else if (sec === "notifications") {
