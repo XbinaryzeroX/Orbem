@@ -1158,7 +1158,7 @@ function assistantShell() {
 const TOOL_LABEL = { list_files: ["Listed", "folder"], read_file: ["Read", "file"], search_files: ["Searched", "search"],
   write_file: ["Wrote", "file"], edit_file: ["Edited", "pencil"], run_command: ["Ran", "terminal"], spawn_subagent: ["Helper agent", "user"],
   canvas: ["Canvas", "pencil"], web_search: ["Searched the web", "globe"], read_page: ["Read", "globe"], remember: ["Saved to memory", "brain"],
-  find_files: ["Found files", "search"], check_command: ["Checked on", "terminal"], ask_user: ["Asked you", "info"], run_check: ["Your check", "checkSquare"],
+  find_files: ["Found files", "search"], check_command: ["Checked on", "terminal"], ask_user: ["Asked you", "info"], user_note: ["Read your message", "user"], run_check: ["Your check", "checkSquare"],
   pc_windows: ["Listed open windows", "cpu"], pc_open: ["Opened", "cpu"], pc_look: ["Looked at", "search"], pc_click: ["Clicked", "cpu"],
   pc_type: ["Typed", "keyboard"], pc_keys: ["Pressed", "keyboard"], pc_scroll: ["Scrolled", "cpu"] };
 function toolSummary(t) {
@@ -1167,6 +1167,7 @@ function toolSummary(t) {
   if (t.name === "find_files") return a.pattern;
   if (t.name === "check_command") return `background command ${a.id || ""}`;
   if (t.name === "ask_user") return a.question;
+  if (t.name === "user_note") return "";
   if (/^pc_/.test(t.name || "")) {
     const win = /Window: "(.*?)" \(/.exec(t.result || ""), hit = /^Clicked "(.*?)"\./.exec(t.result || "");
     return { pc_windows: "", pc_open: a.target, pc_look: win ? win[1] : "the window", pc_click: hit ? hit[1] : a.element ? `item ${a.element}` : `${a.x}, ${a.y}`,
@@ -1211,6 +1212,7 @@ function askCard(t) {
 function toolCard(t, all) {
   if (t.name === "update_tasks") return taskCard(t, all);
   if (t.name === "ask_user") return askCard(t);
+  if (t.name === "user_note") return `<div class="note-row"><div class="bubble" title="You wrote this while Orbem was working">${esc(t.args?.text || "")}</div></div>`;
   const mcpName = /^mcp__(.+?)__(.+)$/.exec(t.name || "");
   const [verb, ic] = TOOL_LABEL[t.name] || (mcpName ? [`${mcpName[1]} · ${mcpName[2].replace(/_/g, " ")}`, "plug"] : [t.name, "plug"]);
   const st = t.status || "running", a = t.args || {};
@@ -1260,6 +1262,7 @@ async function renderAgentBody(body, text, tools, live = null) {
     pos = off;
   }
   if (live) {
+    const rest = pos < text.length ? await invoke("render_markdown", { text: text.slice(pos) }) : "";   // before clearing: no jump
     const open = [...body.querySelectorAll(".tool-card > details[open]")].map(d => d.parentNode.dataset.call);
     const typed = $(".ask-card[data-ask] input", body), draft = typed && { v: typed.value, focus: document.activeElement === typed };
     body.innerHTML = parts.join("");
@@ -1272,8 +1275,8 @@ async function renderAgentBody(body, text, tools, live = null) {
     live.rendered = revision;
     live.tailOffset = pos;
     live.tail = document.createElement("div");
+    live.tail.innerHTML = rest;
     body.appendChild(live.tail);
-    if (pos < text.length) live.tail.innerHTML = await invoke("render_markdown", { text: text.slice(pos) });
     return live.tail;
   }
   if (pos < text.length) parts.push(await invoke("render_markdown", { text: text.slice(pos) }));
@@ -1783,7 +1786,7 @@ ui.input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); slashMenu.hidden = true; return; }
   }
   const enterSends = state.settings.send_with_enter !== false;
-  if (e.key === "Enter" && !e.isComposing && (enterSends ? !e.shiftKey : e.ctrlKey)) { e.preventDefault(); if (state.stream) queueMessage(); else send(); }
+  if (e.key === "Enter" && !e.isComposing && (enterSends ? !e.shiftKey : e.ctrlKey)) { e.preventDefault(); if (state.stream) queueMessage(e.altKey); else send(); }
   if (e.key === "ArrowUp" && !ui.input.value && !state.stream) {          // edit your last message
     const lastUser = [...ui.messages.querySelectorAll(".msg.user")].pop();
     if (lastUser) { e.preventDefault(); startEdit(lastUser); }
@@ -1796,7 +1799,7 @@ function updateComposer() {
   ui.send.disabled = !!state.compacting;
   ui.send.classList.toggle("stop", busy);
   ui.send.title = busy ? "Stop (Esc)" : "Send (Enter)";
-  if (state.view === "chat" && state.current) ui.input.placeholder = busy ? "Type your next message: Enter queues it until this reply is done" : "Reply to Orbem…";
+  if (state.view === "chat" && state.current) ui.input.placeholder = busy ? (state.settings.model_choice === "gguf" ? "Tell Orbem something while it works (Alt+Enter: after this reply)" : "Type your next message: Enter queues it until this reply is done") : "Reply to Orbem…";
 }
 $("#starters").addEventListener("click", (e) => {
   const b = e.target.closest("[data-starter]");
@@ -1807,27 +1810,47 @@ $("#starters").addEventListener("click", (e) => {
 
 // ---------------------------------------------------------------- send / stream / stop / regenerate
 // ---- queue: messages typed during a reply are sent, in order, when it's done
-state.queue = [];   // { convId, text, attachments, items }
-function queueMessage() {
+state.queue = [];   // { convId, text, attachments, items, told? }: told = the running reply will read it at its next step
+async function queueMessage(after) {
   const text = ui.input.value;
   if (!text.trim() && !state.attachments.length && !state.items.length) return;
   if (/^\/check(\s|$)/.test(text.trim())) return void send();   // needs no model: takes effect at once
   if (state.stream.convId !== state.current) { showNote("Orbem is still replying in another chat. Send this when it's done.", true); return; }
-  state.queue.push({ convId: state.current, text, attachments: state.attachments, items: state.items });
+  const s = state.stream, q = { convId: state.current, text, attachments: state.attachments, items: state.items };
   ui.input.value = ""; state.attachments = []; state.items = [];
-  autosize(); slashMenu.hidden = true; renderAttachments(); renderQueue();
+  autosize(); slashMenu.hidden = true; renderAttachments();
+  const plain = !q.items.length && !q.attachments.some((a) => a.image || (a.text || "").length > DOC_INDEX_CHARS) && !text.trim().startsWith("/");
+  if (!after && plain && state.settings.model_choice === "gguf") {
+    // it asked you something: this is the answer
+    const open = s.tools.filter((t) => t.status === "waiting" && !t.parent), ask = open.find((t) => t.name === "ask_user");
+    if (ask && !q.attachments.length) { await invoke("agent_decide", { callId: ask.id, allow: false, text: text.trim() }).catch(() => {}); return; }
+    const full = [text.trim(), ...q.attachments.map((a) => `Attached file \`${a.name}\`:\n\`\`\`\n${(a.text || "").trimEnd()}\n\`\`\``)].filter(Boolean).join("\n\n");
+    const shown = [text.trim(), q.attachments.map((a) => a.name).join(", ")].filter(Boolean).join("\n");
+    q.told = crypto.randomUUID(); q.gen = s.genId;
+    state.queue.push(q); renderQueue();   // first: the reply can read it before this call returns
+    const ok = await invoke("tell_agent", { genId: s.genId, id: q.told, shown, full }).catch(() => false);
+    if (!ok) { q.told = null; renderQueue(); if (!state.stream) flushQueue(); return; }
+    // an approval is open: your message goes first, and the model asks again if it still needs to
+    for (const t of open) invoke("agent_decide", { callId: t.id, allow: false, later: true }).catch(() => {});
+    return;
+  }
+  state.queue.push(q); renderQueue();
 }
+// back from the running reply before it was read; false when it was read already
+const untell = async (q) => !q.told || !state.stream || state.stream.genId !== q.gen || await invoke("untell_agent", { genId: q.gen, id: q.told }).catch(() => false);
 function renderQueue() {
   const box = $("#queue-list"), mine = state.queue.filter((q) => q.convId === state.current);
   box.hidden = !mine.length;
-  box.innerHTML = mine.map((q) => `<div class="queued"><span class="q-tag">Next</span><span class="q-text">${esc(q.text.trim() || q.attachments.map((a) => a.name).join(", ") || "/" + q.items[0]?.slash)}</span>
+  box.innerHTML = mine.map((q) => `<div class="queued"><span class="q-tag">${q.told ? "Reading it at the next step" : "After this reply"}</span><span class="q-text">${esc(q.text.trim() || q.attachments.map((a) => a.name).join(", ") || "/" + q.items[0]?.slash)}</span>
     <button class="icon-btn mini" data-q="${state.queue.indexOf(q)}" title="Take back to edit" aria-label="Take back to edit">${icon("pencil")}</button>
     <button class="icon-btn mini" data-qx="${state.queue.indexOf(q)}" title="Remove" aria-label="Remove">${icon("x")}</button></div>`).join("");
 }
-$("#queue-list").addEventListener("click", (e) => {
+$("#queue-list").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-q],[data-qx]");
   if (!b) return;
-  const [q] = state.queue.splice(Number(b.dataset.q ?? b.dataset.qx), 1);
+  const q = state.queue[Number(b.dataset.q ?? b.dataset.qx)];
+  if (!q || !(await untell(q)) || !state.queue.includes(q)) return renderQueue();
+  state.queue.splice(state.queue.indexOf(q), 1);
   if (b.dataset.q !== undefined) unqueue([q]);
   renderQueue();
 });
@@ -1976,9 +1999,11 @@ function updateProgress(s) {
   const elapsed = Math.floor((performance.now() - s.started) / 1000);
   const tool = s.tools.at(-1);
   const running = tool?.status === "running" && p.phase === "Running tool";
-  $(".task-phase strong", line).textContent = running ? toolStatus(tool) : (p.phase || "Preparing context");
+  const waiting = /^Waiting for your/.test(p.phase || ""), now = running ? toolStatus(tool) : (p.phase || "Preparing context");
+  const say = !waiting && p.note ? p.note : now;   // the model's own words, at most 10
+  $(".task-phase strong", line).textContent = say;
   $(".task-phase span", line).textContent = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
-  const info = [];
+  const info = say === now ? [] : [now];
   if (tool && !running && tool.status !== "waiting") info.push(`Last step · ${toolStatus(tool)}`);
   if (p.continuations) info.push(`Round ${p.continuations + 1}`);
   if (p.compactions) info.push(`Compacted ${p.compactions}×`);
@@ -3709,6 +3734,7 @@ async function init() {
   await listen("gen-tool", (e) => {
     const s = state.stream, c = e.payload.call;
     if (!s || s.genId !== e.payload.gen_id || !c) return;
+    if (c.name === "user_note") { state.queue = state.queue.filter((q) => !q.told || `note_${q.told}` !== c.id); renderQueue(); }
     const i = s.tools.findIndex((t) => t.id === c.id);
     s.revision = (s.revision || 0) + 1;
     if (i >= 0) s.tools[i] = c; else s.tools.push(c);
@@ -3745,13 +3771,20 @@ async function init() {
     if (p.message && p.reason !== "cancelled") voiceReply(p.message.content);
     if (s.text || p.message) siteTick(s.genId, s.convId, p.message?.content ?? s.text, s.hint, s.hasSite, true);
     if (p.reason !== "cancelled") notifyDone(false);
-    if (s.el) s.el.remove();
-    if (p.conversation_id === state.current && state.view === "chat") {
-      if (p.message) { state.msgs.push(p.message); ui.messages.appendChild(await assistantEl(p.message)); }
+    const here = () => p.conversation_id === state.current && state.view === "chat";
+    // Build the finished reply first and swap it in place: removing the live one before that made the page
+    // shorter for a moment, and the browser scrolled up.
+    const done = here() && p.message ? await assistantEl(p.message) : null;
+    const stick = nearBottom(), top = ui.messages.scrollTop;
+    if (here() && done) {
+      state.msgs.push(p.message);
+      if (s.el?.isConnected) s.el.replaceWith(done); else ui.messages.appendChild(done);
+    } else if (s.el) s.el.remove();
+    if (here()) {
       if (p.error) ui.messages.insertAdjacentHTML("beforeend", `<div class="inline-error">⚠ ${esc(p.error)}</div>`);
       markLast();
       renderCtxMeter();
-      if (nearBottom()) ui.messages.scrollTop = ui.messages.scrollHeight;
+      ui.messages.scrollTop = stick ? ui.messages.scrollHeight : top;
     }
     updateComposer();
     await loadConvs();

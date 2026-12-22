@@ -546,8 +546,18 @@ fn replay_agent_steps(content: &str, tools: &[Value]) -> Vec<Value> {
     let off = |c: &Value, pos: usize| (c["offset"].as_u64().unwrap_or(0) as usize).clamp(pos, units.len());
     while i < top.len() {
         let at = off(top[i], pos);
+        // something the user wrote during the reply
+        if top[i]["name"] == "user_note" {
+            if at > pos {
+                out.push(json!({"role": "assistant", "content": String::from_utf16_lossy(&units[pos..at])}));
+            }
+            out.push(json!({"role": "user", "content": agent::note_text(top[i]["result"].as_str().unwrap_or(""))}));
+            pos = at;
+            i += 1;
+            continue;
+        }
         let mut group = vec![];
-        while i < top.len() && off(top[i], pos) == at {
+        while i < top.len() && off(top[i], pos) == at && top[i]["name"] != "user_note" {
             group.push(top[i]);
             i += 1;
         }
@@ -1000,13 +1010,31 @@ fn data_profile(state: State<'_, AppState>) -> Value {
 
 /// The user's answer to an agent approval card.
 #[tauri::command]
-fn agent_decide(call_id: String, allow: bool, always: Option<bool>, text: Option<String>) -> bool {
+fn agent_decide(call_id: String, allow: bool, always: Option<bool>, text: Option<String>, later: Option<bool>) -> bool {
     agent::answer(&call_id, match (allow, always, text) {
+        _ if later == Some(true) => agent::Answer::Later,
         (_, _, Some(t)) => agent::Answer::Text(t),
         (true, Some(true), _) => agent::Answer::Always,
         (true, ..) => agent::Answer::Allow,
         _ => agent::Answer::Deny,
     })
+}
+
+/// A message for the reply that is being written. false: that reply is over, so send it normally.
+#[tauri::command]
+fn tell_agent(state: State<'_, AppState>, gen_id: String, id: String, shown: String, full: String) -> R<bool> {
+    if full.chars().count() > MAX_FILE_CHARS {
+        return Err("that message is too long to send while Orbem works".into());
+    }
+    if state.engine.active_gen().as_deref() != Some(gen_id.as_str()) {
+        return Ok(false);
+    }
+    agent::add_note(&gen_id, &id, &shown, &full);
+    Ok(true)
+}
+#[tauri::command]
+fn untell_agent(gen_id: String, id: String) -> bool {
+    agent::remove_note(&gen_id, &id)
 }
 
 // ---- per-folder rules: "always allow", and the check run after the agent changes files ----
@@ -2120,6 +2148,8 @@ fn main() {
             open_folder,
             list_models,
             agent_decide,
+            tell_agent,
+            untell_agent,
             remove_allow_rule,
             project_check,
             project_files,
@@ -2223,6 +2253,17 @@ mod tests {
         assert_eq!(h[5]["content"], "and next?");
         assert!(!json!(h).to_string().contains("old blob"));
         assert_eq!(db.get_message(m.id).unwrap().unwrap().content, text);
+    }
+
+    #[test]
+    fn replay_keeps_messages_sent_during_the_work() {
+        let tools = [json!({"id": "1", "name": "read_file", "args": {"path": "a"}, "result": "A", "parent": null, "offset": 5}),
+            json!({"id": "note_x", "name": "user_note", "args": {"text": "use tabs"}, "result": "use tabs", "parent": null, "offset": 5}),
+            json!({"id": "2", "name": "read_file", "args": {"path": "b"}, "result": "B", "parent": null, "offset": 9})];
+        let out = replay_agent_steps("Look.Sure.Done", &tools);
+        assert_eq!(out.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["assistant", "tool", "user", "assistant", "tool", "assistant"]);
+        assert!(out[2]["content"].as_str().unwrap().contains("use tabs") && out[2]["tool_calls"].is_null());
+        assert_eq!((&out[3]["content"], &out[5]["content"]), (&json!("Sure"), &json!(".Done")));
     }
 
     #[test]

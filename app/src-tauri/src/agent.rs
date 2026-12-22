@@ -449,7 +449,76 @@ pub enum Answer {
     Always,
     /// an answer to the model's question (ask_user)
     Text(String),
+    /// not decided: the user wrote a message instead, which the model reads first
+    Later,
 }
+
+// ---------------------------------------------------------------- messages during a reply
+
+/// A message the user sent while the model works.
+struct Note {
+    id: String,
+    /// what the chat shows
+    shown: String,
+    /// what the model reads (with attached files)
+    full: String,
+}
+fn notes() -> &'static Mutex<HashMap<String, Vec<Note>>> {
+    static N: OnceLock<Mutex<HashMap<String, Vec<Note>>>> = OnceLock::new();
+    N.get_or_init(Default::default)
+}
+pub fn add_note(gen_id: &str, id: &str, shown: &str, full: &str) {
+    notes().lock().unwrap().entry(gen_id.into()).or_default().push(Note { id: id.into(), shown: shown.into(), full: full.into() });
+}
+/// Take a message back; false when the model has it already.
+pub fn remove_note(gen_id: &str, id: &str) -> bool {
+    let mut g = notes().lock().unwrap();
+    let Some(list) = g.get_mut(gen_id) else { return false };
+    let before = list.len();
+    list.retain(|n| n.id != id);
+    list.len() < before
+}
+fn has_notes(gen_id: &str) -> bool {
+    notes().lock().unwrap().get(gen_id).is_some_and(|l| !l.is_empty())
+}
+fn take_notes(gen_id: &str) -> Vec<Note> {
+    notes().lock().unwrap().remove(gen_id).unwrap_or_default()
+}
+/// The reply ended. What it never read stays in the app's queue and becomes the next message.
+pub fn forget_notes(gen_id: &str) {
+    take_notes(gen_id);
+}
+/// How a message during the work reads in the conversation (also when the chat is replayed later).
+pub fn note_text(full: &str) -> String {
+    format!("[I wrote this while you were working:]\n{full}\n\n[If it asks something, answer in a sentence or two. If it changes the \
+        task, follow it from now on. Then carry on with the rest of the task, unless it tells you to stop.]")
+}
+fn says_stop(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    ["stop", "cancel", "abort", "halt", "never mind", "nevermind", "forget it"].iter()
+        .any(|w| t.strip_prefix(w).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric())))
+}
+/// Two user messages in a row become one: some chat templates insist on taking turns.
+fn push_user(msgs: &mut Vec<Value>, text: String) {
+    match msgs.last_mut().filter(|m| m["role"] == "user" && m["content"].is_string()) {
+        Some(m) => m["content"] = json!(format!("{}\n\n{text}", m["content"].as_str().unwrap_or(""))),
+        None => msgs.push(json!({"role": "user", "content": text})),
+    }
+}
+
+/// What the model said it is doing, in at most 10 words, for the live status line.
+pub fn brief(text: &str) -> String {
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```")).unwrap_or("");
+    let line: String = line.chars().filter(|c| !matches!(c, '*' | '`' | '#' | '>')).collect();
+    let line = line.trim().trim_end_matches([':', '.', '…', ' ']);
+    // the last sentence is about the next step
+    let last = [". ", "! ", "? "].iter().filter_map(|p| line.rfind(p).map(|i| i + 2)).max().map_or(line, |i| &line[i..]);
+    let words: Vec<&str> = last.split_whitespace().collect();
+    if words.len() > 10 { format!("{}…", words[..10].join(" ").trim_end_matches([',', ';'])) } else { words.join(" ") }
+}
+
+const NARRATE: &str = "Before every tool call, write one line of at most 10 words that says what you are doing, for example: \
+Checking how the login works before changing it. No longer explanations while you work: save them for your final answer.";
 
 fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<Answer>>> {
     static P: OnceLock<Mutex<HashMap<String, mpsc::Sender<Answer>>>> = OnceLock::new();
@@ -825,12 +894,18 @@ pub struct Run<'a> {
     pub plan_at: u32,
     /// files changed since the folder's check command last ran
     pub unchecked: bool,
+    /// the model's own short words for what it is doing now
+    pub note: String,
+    /// the last approval was put off by a message from the user
+    pub put_off: bool,
 }
 
 struct Step {
     text: String,
     calls: Vec<(String, String, String)>, // id, name, arguments (JSON text)
     interrupted: bool,
+    /// cut short because the user sent a message
+    noted: bool,
 }
 
 impl Run<'_> {
@@ -920,7 +995,7 @@ impl Run<'_> {
     fn progress(&self, phase: &str, processed: u64, total: u64, speed: f64) {
         let (budget, limit) = self.work.limits(self.s);
         let _ = self.engine.app().emit("gen-progress", json!({
-            "gen_id": self.gen_id, "phase": phase, "processed": processed, "total": total,
+            "gen_id": self.gen_id, "phase": phase, "note": self.note, "processed": processed, "total": total,
             "tokens": self.n_out, "speed": speed, "calls": self.calls.count,
             "budget": budget, "limit": limit, "completed": self.work.completed,
             "context": self.n_prompt + self.last_output, "window": self.ctx_tokens,
@@ -969,9 +1044,10 @@ impl Run<'_> {
                     "content":"Finish now without calling tools. Give a concise update on completed changes, checks and remaining work. Only claim actions confirmed by tool results."}));
             }
         }
-        let mut step = Step { text: String::new(), calls: vec![], interrupted: false };
+        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false };
         let mut truncated = false;
         let mut calls: Vec<(String, String, String)> = vec![];
+        let listens = think_to_chat && !self.closing;
         let cancel = self.cancel.clone();
         let stall = Duration::from_secs(self.s.gguf_stall_seconds.into());
         let base = self.n_out;
@@ -979,7 +1055,7 @@ impl Run<'_> {
         let mut phase = "Reading prompt";
         let mut counted = false;
         self.progress(phase, 0, 0, 0.0);
-        tauri::async_runtime::block_on(crate::inference::receive(self.port, body.to_string(), &cancel, stall, |v| {
+        let received = tauri::async_runtime::block_on(crate::inference::receive(self.port, body.to_string(), &cancel, stall, |v| {
             let timing = &v["timings"];
             let prompt = &v["prompt_progress"];
             let usage = &v["usage"];
@@ -1057,8 +1133,17 @@ impl Run<'_> {
                     }
                 }
             }
+            // the user wrote something: hear them now, unless a tool call is already on its way
+            if listens && calls.is_empty() && prompt.is_null() && has_notes(self.gen_id) {
+                return Err(NOTED.into());
+            }
             Ok(())
-        }))?;
+        }));
+        if received.as_ref().is_err_and(|e| e == NOTED) {
+            step.noted = true;
+            return Ok(step);
+        }
+        received?;
         // Never run partial arguments, including an apparently complete call
         // followed by a truncated second call or an interrupted usage frame.
         if !counted {
@@ -1146,8 +1231,7 @@ impl Run<'_> {
                 _ => self.ask(id, name, &args, &with),
             };
             if !ok {
-                self.tool_event(with("denied", Some(if self.cancel.load(Ordering::SeqCst) { "Stopped" } else { "Declined by you" })));
-                return "NOT RUN: the user declined this action, so nothing happened. Tell them it was not done; don't try it again unless they ask.".into();
+                return self.not_run(&with);
             }
             self.tool_event(with("running", None));
             let (status, text) = match crate::mcp::call(name, &args) { Ok(t) => ("done", t), Err(e) => ("error", format!("Error: {e}")) };
@@ -1253,8 +1337,21 @@ impl Run<'_> {
                 }
                 true
             }
-            Answer::Deny | Answer::Text(_) => false,
+            a => {
+                self.put_off = a == Answer::Later;
+                false
+            }
         }
+    }
+
+    /// The user didn't approve: say so on the card, and tell the model what that means.
+    fn not_run(&mut self, with: &dyn Fn(&str, Option<&str>) -> Value) -> String {
+        if std::mem::take(&mut self.put_off) {
+            self.tool_event(with("skipped", Some("Waiting: you sent a message first")));
+            return "NOT RUN yet: the user wrote a message instead of deciding. Read it first. If this action still makes sense after that, ask for it again.".into();
+        }
+        self.tool_event(with("denied", Some(if self.cancel.load(Ordering::SeqCst) { "Stopped" } else { "Declined by you" })));
+        "NOT RUN: the user declined this action, so nothing happened. Tell them it was not done; don't try it again unless they ask.".into()
     }
 
     /// Run the folder's check command (/check). Returns whether it passed, and its output.
@@ -1288,9 +1385,10 @@ impl Run<'_> {
             let mut c = with("waiting", None);
             c["ask"] = json!(q);
             self.tool_event(c);
-            if wait_for_answer(id, &self.cancel) != Answer::Allow {
-                self.tool_event(with("denied", Some(if self.cancel.load(Ordering::SeqCst) { "Stopped" } else { "Declined by you" })));
-                return "NOT RUN: the user declined this action, so nothing happened. Tell them it was not done; don't try it again unless they ask.".into();
+            let a = wait_for_answer(id, &self.cancel);
+            if a != Answer::Allow {
+                self.put_off = a == Answer::Later;
+                return self.not_run(with);
             }
         }
         if self.pc.is_none() && !matches!(name, "pc_windows" | "pc_look") {
@@ -1389,6 +1487,10 @@ pub fn prepare(ctx: &Ctx, msgs: &mut Vec<Value>, kind: Tools) -> Vec<Value> {
         Tools::Research => format!("{WEB_PROMPT}\n\n{RESEARCH_PROMPT}"),
         _ => system_prompt(ctx, false),
     };
+    if kind == Tools::Code || (ctx.pc.is_some() && kind != Tools::Research) {
+        sys.push_str("\n\n");
+        sys.push_str(NARRATE);
+    }
     if ctx.memory && kind != Tools::Research {
         sys.push_str("\n\n");
         sys.push_str(MEMORY_PROMPT);
@@ -1471,17 +1573,37 @@ fn push_shots(msgs: &mut Vec<Value>, shots: Vec<String>) {
     }
 }
 
+const NOTED: &str = "the user sent a message";
+
+const CARRY_ON: &str = "Now carry on with the task where you left off. If it is already complete, or I asked you to stop, say so in one short sentence.";
+
 pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(), String> {
-    let request = msgs.iter().rev().find(|m| m["role"] == "user").cloned();
+    let mut request = msgs.iter().rev().find(|m| m["role"] == "user").cloned();
     let tools = prepare(&run.ctx, &mut msgs, kind);
     let mut used_tools = false;
     let mut pushed_back = 0;
     let (mut checks, mut reminded, mut compactions) = (0, false, 0);
+    // after a message mid-work: the task may still need finishing; and whether the user said stop
+    let (mut carry_on, mut stop) = (false, false);
     for _ in 0..MAX_STEPS {
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
         let gid = run.gen_id.to_string();
+        if !run.closing {
+            for n in take_notes(run.gen_id) {
+                run.emit(json!({"ev": "tool", "id": run.gen_id, "call": {"id": format!("note_{}", n.id), "name": "user_note",
+                    "args": {"text": n.shown}, "parent": null, "status": "done", "result": n.full}}));
+                push_user(&mut msgs, note_text(&n.full));
+                // a later compaction keeps the request, so it has to keep this too
+                if let Some(r) = request.as_mut().filter(|r| r["content"].is_string()) {
+                    r["content"] = json!(format!("{}\n\n[Added while you were working:] {}", r["content"].as_str().unwrap_or(""), n.full));
+                }
+                stop = says_stop(&n.full);
+                carry_on = used_tools && !stop;
+                reminded |= stop;
+            }
+        }
         // Batch older tool replacements so sequential calls reuse the prompt
         // cache rather than changing its prefix on every step.
         if run.calls.count > 0 && run.calls.count % 8 == 0 {
@@ -1495,6 +1617,12 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
+        if step.noted {
+            if !step.text.trim().is_empty() {
+                msgs.push(json!({"role": "assistant", "content": step.text}));
+            }
+            continue;
+        }
         if step.interrupted {
             if !step.text.is_empty() {
                 msgs.push(json!({"role":"assistant", "content":step.text}));
@@ -1506,6 +1634,20 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             continue;
         }
         if step.calls.is_empty() {
+            if !run.closing && has_notes(run.gen_id) {
+                msgs.push(json!({"role": "assistant", "content": step.text}));
+                continue;
+            }
+            // it answered the message: back to work
+            if std::mem::take(&mut carry_on) && !run.closing && run.calls.count < run.work.limits(run.s).1 {
+                run.emit(json!({"ev": "token", "id": run.gen_id, "text": "\n\n"}));
+                msgs.push(json!({"role": "assistant", "content": step.text}));
+                push_user(&mut msgs, CARRY_ON.into());
+                continue;
+            }
+            if stop {
+                return Ok(());
+            }
             // an agent that answers with instructions for the user instead of doing the work: push back (twice at most)
             let works = kind == Tools::Code || (kind == Tools::Chat && run.ctx.pc.is_some());
             if works && !run.closing && run.ctx.mode != "plan" && run.calls.count < run.work.limits(run.s).1
@@ -1547,6 +1689,8 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             return Ok(());
         }
         used_tools = true;
+        carry_on = false;
+        run.note = brief(&step.text);
         run.extend_if_needed(step.calls.len());
         push_step(&mut msgs, &step);
         for (id, name, args) in &step.calls {
@@ -1713,6 +1857,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         cancel.store(true, Ordering::SeqCst);
         assert_eq!(h.join().unwrap(), Answer::Deny, "Stop declines a waiting approval");
+    }
+
+    #[test]
+    fn short_live_status() {
+        assert_eq!(brief("The folder is empty. I'll create **hello.py** now:"), "I'll create hello.py now");
+        assert_eq!(brief("Checking the tests.\n\n"), "Checking the tests");
+        assert_eq!(brief("I will read every one of the files in this folder, then compare"), "I will read every one of the files in this…");
+        assert!(brief("a b c d e f g h i j k l").split_whitespace().count() <= 10);
+        assert_eq!(brief(" \n"), "");
+    }
+
+    #[test]
+    fn messages_during_a_reply() {
+        add_note("g1", "a", "hi", "hi");
+        add_note("g1", "b", "use tabs", "use tabs");
+        add_note("g2", "c", "other", "other");
+        assert!(remove_note("g1", "a") && !remove_note("g1", "a"));
+        assert!(has_notes("g1"));
+        assert_eq!(take_notes("g1").iter().map(|n| n.full.as_str()).collect::<Vec<_>>(), ["use tabs"]);
+        assert!(!has_notes("g1") && !remove_note("g1", "b") && has_notes("g2"));
+        forget_notes("g2");
+        assert!(!has_notes("g2"));
+        for s in ["stop", "Stop!", "cancel that please", "never mind"] { assert!(says_stop(s), "{s}"); }
+        for s in ["stopwatch app needs a reset button", "make the stop button red", "what are you doing?"] { assert!(!says_stop(s), "{s}"); }
+        let mut m = vec![json!({"role": "user", "content": "one"})];
+        push_user(&mut m, "two".into());
+        assert_eq!((m.len(), m[0]["content"].as_str().unwrap()), (1, "one\n\ntwo"));
     }
 
     #[test]

@@ -576,6 +576,11 @@ impl Engine {
         Ok(true)
     }
 
+    /// The id of the reply being written, if any.
+    pub fn active_gen(&self) -> Option<String> {
+        self.inner.lock().unwrap().active.as_ref().map(|a| a.gen_id.clone())
+    }
+
     pub fn active_conversation(&self) -> Option<String> {
         self.inner.lock().unwrap().active.as_ref().map(|a| a.conversation_id.clone())
     }

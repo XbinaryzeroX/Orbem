@@ -92,7 +92,10 @@ fails with a clear message.
   - **Files:** find by pattern, search with regular expressions, rename in one edit. An edit whose only difference is spacing
     still applies, if it matches exactly one place.
   - `/init` writes an `AGENTS.md` for the project.
-- **In every chat:** Enter during a reply queues your next message, `@` attaches a file from the chat's folder, and **Branch**
+- **Talk to it while it works** (llama.cpp models): Enter sends a message into the running reply. It stops thinking or writing,
+  answers or changes course, then carries on; a running command finishes first. Alt+Enter waits until the reply is done.
+  The status line says what it is doing in at most 10 words.
+- **In every chat:** `@` attaches a file from the chat's folder, and **Branch**
   continues from an earlier reply in a new chat (a Code chat without a project gets a copy of its files).
 - **Look: "Mono glass".** The UI is black and white only. The window is transparent, and Windows 11's **Acrylic**
   material shows your desktop through it, blurred.

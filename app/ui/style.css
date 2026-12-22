@@ -1151,3 +1151,5 @@ html[data-platform=linux][data-theme=light] :is(.popover, .menu, .menu-tip, dial
 .queued { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; background: var(--surface2); }
 .q-tag { flex: none; font-size: 11px; color: var(--muted); }
 .q-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.note-row { display: flex; justify-content: flex-end; margin: 12px 0; }
+.note-row .bubble { max-width: 80%; background: var(--user-bubble); padding: 9px 15px; border-radius: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -320,9 +320,12 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             plan: Default::default(),
             plan_at: 0,
             unchecked: false,
+            note: String::new(),
+            put_off: false,
         };
         let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control { crate::agent::Tools::Chat } else { crate::agent::Tools::None };
         let result = crate::agent::run_reply(&mut run, msgs, kind);
+        crate::agent::forget_notes(&gen_id);
         run.pc = None; // done using the PC: stop watching Esc, take the bar away
         let secs = run.t0.elapsed().as_secs_f64();
         let cancelled = flag.load(Ordering::SeqCst);
