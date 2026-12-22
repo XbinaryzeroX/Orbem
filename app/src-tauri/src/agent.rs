@@ -914,6 +914,8 @@ struct Step {
     noted: bool,
     /// cut short because it was repeating itself; `text` ends where that began
     stuck: bool,
+    /// it asked for more calls than fit in one step; `calls` holds the first ones
+    cut: bool,
 }
 
 impl Run<'_> {
@@ -1061,11 +1063,12 @@ impl Run<'_> {
                     "content":"Finish now without calling tools. Give a concise update on completed changes, checks and remaining work. Only claim actions confirmed by tool results."}));
             }
         }
-        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false, stuck: false };
+        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false, stuck: false, cut: false };
         let mut watch = (crate::repeat::Watch::new(Some(crate::repeat::ANSWER)), crate::repeat::Watch::new(Some(crate::repeat::THINKING)), crate::repeat::Watch::new(None));
         let (mut thought, mut cut_thought) = (0, None);
         let mut truncated = false;
         let mut calls: Vec<(String, String, String)> = vec![];
+        let most = self.s.gguf_tool_limit as usize;
         let listens = think_to_chat && !self.closing;
         let cancel = self.cancel.clone();
         let stall = Duration::from_secs(self.s.gguf_stall_seconds.into());
@@ -1133,23 +1136,8 @@ impl Run<'_> {
             }
             if let Some(tc) = d["tool_calls"].as_array() {
                 self.first.get_or_insert(self.t0.elapsed().as_secs_f64());
-                for c in tc {
-                    let i = c["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
-                    if i >= limit as usize {
-                        return Err("too many tool calls in a single step".into());
-                    }
-                    while calls.len() <= i {
-                        calls.push((String::new(), String::new(), String::new()));
-                    }
-                    if let Some(id) = c["id"].as_str().filter(|s| !s.is_empty()) {
-                        calls[i].0 = id.to_string();
-                    }
-                    if let Some(n) = c["function"]["name"].as_str() {
-                        calls[i].1.push_str(n);
-                    }
-                    if let Some(a) = c["function"]["arguments"].as_str() {
-                        calls[i].2.push_str(a);
-                    }
+                if !collect(&mut calls, tc, most) {
+                    return Err(ENOUGH.into());
                 }
             }
             // going round in circles: stop here, and keep only what came before that
@@ -1192,7 +1180,14 @@ impl Run<'_> {
             step.stuck = true;
             return Ok(step);
         }
-        received?;
+        // more calls than fit in one step: the ones before that are complete, so run them and let it go on
+        step.cut = received.as_ref().is_err_and(|e| e == ENOUGH);
+        if step.cut {
+            self.engine.log_line(&format!("[orbem] the model asked for more than {most} tool calls in one step; running the first {most}"));
+            counted = true; // no closing usage frame, but every chunk carried the running count
+        } else {
+            received?;
+        }
         // back on track: normal settings again, and old loops are forgiven after a while
         self.shake = false;
         self.no_think = false;
@@ -1514,6 +1509,9 @@ impl Run<'_> {
                 if self.closing { return format!("The helper stopped. {r}"); }
                 msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
             }
+            if step.cut {
+                say_cut(&mut msgs, step.calls.len());
+            }
         }
         if report.trim().is_empty() { "The helper finished without a report.".into() } else { report }
     }
@@ -1642,6 +1640,38 @@ fn push_shots(msgs: &mut Vec<Value>, shots: Vec<String>) {
 
 const NOTED: &str = "the user sent a message";
 const STUCK: &str = "the model was repeating itself";
+const ENOUGH: &str = "the model asked for too many tools at once";
+
+/// Adds a streamed piece of tool calls. False: this would be more than `most` calls in one step.
+fn collect(calls: &mut Vec<(String, String, String)>, pieces: &[Value], most: usize) -> bool {
+    for c in pieces {
+        let i = c["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+        if i >= most {
+            return false;
+        }
+        while calls.len() <= i {
+            calls.push((String::new(), String::new(), String::new()));
+        }
+        if let Some(id) = c["id"].as_str().filter(|s| !s.is_empty()) {
+            calls[i].0 = id.to_string();
+        }
+        if let Some(n) = c["function"]["name"].as_str() {
+            calls[i].1.push_str(n);
+        }
+        if let Some(a) = c["function"]["arguments"].as_str() {
+            calls[i].2.push_str(a);
+        }
+    }
+    true
+}
+
+/// After a step with too many calls: the model has to know that the rest did not run.
+fn say_cut(msgs: &mut [Value], ran: usize) {
+    if let Some(m) = msgs.last_mut().filter(|m| m["role"] == "tool") {
+        m["content"] = json!(format!("{}\n\n[You asked for too many tools at once. Only the first {ran} were handled, the rest did NOT run. \
+            Look at these results first, then go on with at most 8 calls per step.]", m["content"].as_str().unwrap_or("")));
+    }
+}
 
 const CARRY_ON: &str = "Now carry on with the task where you left off. If it is already complete, or I asked you to stop, say so in one short sentence.";
 
@@ -1780,6 +1810,9 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             let r = run.guarded_call(id, name, args, None)?;
             msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
         }
+        if step.cut {
+            say_cut(&mut msgs, step.calls.len());
+        }
         // circles across steps: the same announcement again and again, each time with another tool call
         let words = crate::repeat::plain(&step.text);
         if words.split(' ').count() >= 5 {
@@ -1834,6 +1867,31 @@ mod tests {
         push_shots(&mut m, (0..5).map(|i| i.to_string()).collect());
         assert_eq!(m.iter().filter(|x| x["shot"] == json!(true)).count(), 3);
         assert_eq!(m[4]["content"][1]["image_url"]["url"], "4");
+    }
+
+    #[test]
+    fn too_many_calls_at_once_keep_the_first_ones() {
+        // the way llama.cpp streams them: name first, then the arguments in pieces
+        let mut calls = vec![];
+        let mut stopped_at = None;
+        for i in 0..40 {
+            let path = format!("\"file{i}.txt\"}}");
+            let pieces = [json!({"index": i, "id": format!("c{i}"), "function": {"name": "read_file", "arguments": ""}}),
+                json!({"index": i, "function": {"arguments": "{\"path\":"}}), json!({"index": i, "function": {"arguments": path}})];
+            if !pieces.iter().all(|p| collect(&mut calls, std::slice::from_ref(p), 32)) {
+                stopped_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!((stopped_at, calls.len()), (Some(32), 32));
+        assert!(calls.iter().enumerate().all(|(i, (id, name, args))| *id == format!("c{i}") && name == "read_file"
+            && serde_json::from_str::<Value>(args).unwrap()["path"] == format!("file{i}.txt")), "every kept call is complete");
+        // exactly the limit is fine
+        assert!(collect(&mut vec![], &(0..32).map(|i| json!({"index": i, "function": {"name": "x"}})).collect::<Vec<_>>(), 32));
+        let mut msgs = vec![json!({"role": "tool", "tool_call_id": "c31", "content": "text"})];
+        say_cut(&mut msgs, 32);
+        let told = msgs[0]["content"].as_str().unwrap();
+        assert!(told.starts_with("text\n\n[") && told.contains("first 32") && told.contains("did NOT run"));
     }
 
     #[test]
