@@ -6,6 +6,7 @@ mod browser;
 mod compact;
 mod db;
 mod engine;
+mod fetch;
 mod git;
 mod hardware;
 mod inference;
@@ -28,6 +29,7 @@ mod platform;
 mod site;
 mod terminal;
 mod turn;
+mod update;
 mod worktools;
 
 use db::{Assistant, Conversation, Db, Message, Project, SearchHit};
@@ -1185,6 +1187,7 @@ fn gen_settings(s: &Settings, hist: &[Value], mode: &str) -> Settings {
     let building = hist.first().is_some_and(|m| {
         m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains(settings::BUILD_INSTRUCTIONS))
     });
+    let s = &s.for_model();
     let mut g = s.clone();
     if s.model_choice == "gguf" && mode == "code" {
         g.gguf_reply_tokens = s.gguf_code_tokens;
@@ -1427,6 +1430,64 @@ async fn hardware_info(state: State<'_, AppState>) -> R<Value> {
         let (total, free) = hardware::ram();
         json!({"gpus": hardware::gpus(&exe), "gpu_used": hardware::gpu_used(), "ram_total_mib": total, "ram_free_mib": free, "threads": hardware::threads()})
     }).await.map_err(|e| e.to_string())
+}
+
+// ---------- updates and new models ----------
+
+#[tauri::command]
+fn app_version() -> &'static str {
+    update::CURRENT
+}
+
+#[tauri::command]
+async fn check_update() -> R<update::Release> {
+    tauri::async_runtime::spawn_blocking(update::check).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_update() -> R<String> {
+    tauri::async_runtime::spawn_blocking(update::install).await.map_err(|e| e.to_string())?
+}
+
+/// Closes this copy and opens the new version. On Linux the start script waits for this copy, so the user reopens it.
+#[tauri::command]
+fn restart_app(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    if state.engine.active_conversation().is_some() || state.compact_cancel.lock().unwrap().is_some() {
+        return Err("wait for this reply to finish or press Stop before restarting".into());
+    }
+    // the new copy waits for this one to end when it sees no open window
+    if let Some(w) = app.get_window("main") {
+        let _ = w.hide();
+    }
+    app.request_restart();
+    Ok(())
+}
+
+fn models_folder() -> R<PathBuf> {
+    models::model_dirs(&[]).into_iter().next().ok_or_else(|| "no home folder found".to_string())
+}
+
+#[tauri::command]
+async fn find_models(link: String) -> R<fetch::Found> {
+    let folder = models_folder()?;
+    tauri::async_runtime::spawn_blocking(move || fetch::find(&link, &folder)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn download_model(app: AppHandle, link: String, name: String) -> R<()> {
+    let folder = models_folder()?;
+    tauri::async_runtime::spawn_blocking(move || fetch::start(&link, &name, folder, move |p| { let _ = app.emit("model-download", p); }))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn download_progress() -> Option<fetch::Progress> {
+    fetch::progress()
+}
+
+#[tauri::command]
+fn stop_download() {
+    fetch::stop()
 }
 
 /// Gives the model's GPU memory and RAM back until it is loaded again.
@@ -2127,6 +2188,14 @@ fn main() {
             reload_model,
             hardware_info,
             unload_model,
+            app_version,
+            check_update,
+            install_update,
+            restart_app,
+            find_models,
+            download_model,
+            download_progress,
+            stop_download,
             render_markdown,
             code_css,
             usage_stats,

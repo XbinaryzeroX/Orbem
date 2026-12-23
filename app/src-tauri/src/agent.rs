@@ -904,6 +904,8 @@ pub struct Run<'a> {
     /// next step: more varied word choice, and no thinking if that is where it got stuck
     pub shake: bool,
     pub no_think: bool,
+    /// steps in a row that couldn't be used (a broken tool call, an empty answer)
+    pub fails: u32,
 }
 
 struct Step {
@@ -916,6 +918,8 @@ struct Step {
     stuck: bool,
     /// it asked for more calls than fit in one step; `calls` holds the first ones
     cut: bool,
+    /// the step can't be used: what to tell the model so that it does better
+    redo: Option<String>,
 }
 
 impl Run<'_> {
@@ -1063,7 +1067,7 @@ impl Run<'_> {
                     "content":"Finish now without calling tools. Give a concise update on completed changes, checks and remaining work. Only claim actions confirmed by tool results."}));
             }
         }
-        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false, stuck: false, cut: false };
+        let mut step = Step { text: String::new(), calls: vec![], interrupted: false, noted: false, stuck: false, cut: false, redo: None };
         let mut watch = (crate::repeat::Watch::new(Some(crate::repeat::ANSWER)), crate::repeat::Watch::new(Some(crate::repeat::THINKING)), crate::repeat::Watch::new(None));
         let (mut thought, mut cut_thought) = (0, None);
         let mut truncated = false;
@@ -1221,20 +1225,37 @@ impl Run<'_> {
             });
         }
         if self.closing && !calls.is_empty() {
-            return Err("the model requested a tool during the final answer. No further calls ran".into());
+            if !step.text.trim().is_empty() {
+                return Ok(step); // the closing words are there; the call after them doesn't run
+            }
+            return self.again(step, "the model requested a tool during the final answer. No further calls ran", CLOSE_WITHOUT_TOOLS.into());
+        }
+        if let Some(why) = calls.iter().find_map(|(_, name, args)| broken_call(name, args)) {
+            return self.again(step, "the model returned an invalid tool call. No tools ran in this step", why);
         }
         for (n, mut c) in calls.into_iter().enumerate() {
-            if c.1.is_empty() || !serde_json::from_str::<Value>(&c.2).is_ok_and(|v| v.is_object()) {
-                return Err("the model returned an invalid tool call. No tools ran in this step".into());
-            }
             if c.0.is_empty() {
                 c.0 = format!("call_{}_{n}", uuid::Uuid::new_v4().simple());
             }
             step.calls.push(c);
         }
         if step.calls.is_empty() && step.text.trim().is_empty() {
-            return Err("the model finished without a reply or tool call".into());
+            return self.again(step, "the model finished without a reply or tool call", EMPTY.into());
         }
+        self.fails = 0;
+        Ok(step)
+    }
+
+    /// A step that can't be used is not the end: tell the model what was wrong and let it try again, three times in a row.
+    fn again(&mut self, mut step: Step, error: &str, tell: String) -> Result<Step, String> {
+        self.fails += 1;
+        if self.fails > MOST_FAILS {
+            return Err(format!("{error}. It got {MOST_FAILS} more tries"));
+        }
+        self.engine.log_line(&format!("[orbem] {error}; asking the model again ({} of {MOST_FAILS})", self.fails));
+        self.progress("Trying that step again", 0, 0, 0.0);
+        step.calls.clear();
+        step.redo = Some(tell);
         Ok(step)
     }
 
@@ -1496,6 +1517,13 @@ impl Run<'_> {
                 push_user(&mut msgs, crate::repeat::nudge(self.loops, true).into());
                 continue;
             }
+            if let Some(tell) = step.redo {
+                if !step.text.trim().is_empty() {
+                    msgs.push(json!({"role": "assistant", "content": step.text}));
+                }
+                push_user(&mut msgs, tell);
+                continue;
+            }
             if step.calls.is_empty() {
                 report = step.text;
                 break;
@@ -1665,6 +1693,26 @@ fn collect(calls: &mut Vec<(String, String, String)>, pieces: &[Value], most: us
     true
 }
 
+const MOST_FAILS: u32 = 3;
+const EMPTY: &str = "Your last message was empty. Go on with the task: make the next tool call, or write your answer.";
+const CLOSE_WITHOUT_TOOLS: &str = "No more tools can run in this reply. Write the closing message now, as plain text: what is done, what you checked, and what is left.";
+
+/// Why a tool call can't run, in words the model can act on. None: it is fine.
+fn broken_call(name: &str, args: &str) -> Option<String> {
+    let why = if name.is_empty() {
+        "it had no tool name".to_string()
+    } else {
+        match serde_json::from_str::<Value>(args) {
+            Ok(v) if v.is_object() => return None,
+            Ok(_) => "the arguments must be a JSON object, like {\"path\": \"notes.txt\"}".into(),
+            Err(e) => format!("the arguments are not valid JSON ({e})"),
+        }
+    };
+    let tool = if name.is_empty() { String::new() } else { format!(" to {name}") };
+    Some(format!("Your tool call{tool} could not be read: {why}. None of the calls in that step ran. Make the call again with valid JSON: escape \
+        quotes as \\\" and line breaks as \\n inside strings. If it holds a long file, write the file in smaller parts."))
+}
+
 /// After a step with too many calls: the model has to know that the rest did not run.
 fn say_cut(msgs: &mut [Value], ran: usize) {
     if let Some(m) = msgs.last_mut().filter(|m| m["role"] == "tool") {
@@ -1728,6 +1776,14 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             run.emit(json!({"ev": "token", "id": gid, "text": if last { "\n\n_(Orbem: still going in circles, so it's stopping to tell you where it stands.)_\n\n" }
                 else { "\n\n_(Orbem: it was repeating itself, so it's trying something else.)_\n\n" }}));
             push_user(&mut msgs, if last { crate::repeat::GIVE_UP } else { crate::repeat::nudge(run.loops, !tools.is_empty()) }.into());
+            continue;
+        }
+        if let Some(tell) = step.redo {
+            if !step.text.trim().is_empty() {
+                msgs.push(json!({"role": "assistant", "content": step.text}));
+                run.emit(json!({"ev": "token", "id": gid, "text": "\n\n"}));
+            }
+            push_user(&mut msgs, tell);
             continue;
         }
         if step.noted {
@@ -1867,6 +1923,16 @@ mod tests {
         push_shots(&mut m, (0..5).map(|i| i.to_string()).collect());
         assert_eq!(m.iter().filter(|x| x["shot"] == json!(true)).count(), 3);
         assert_eq!(m[4]["content"][1]["image_url"]["url"], "4");
+    }
+
+    #[test]
+    fn explains_a_broken_tool_call() {
+        assert_eq!(broken_call("read_file", r#"{"path": "a.txt"}"#), None);
+        let e = broken_call("write_file", "{\"path\": \"a.txt\", \"content\": \"say \"hi\"\"}").unwrap();
+        assert!(e.contains("to write_file") && e.contains("not valid JSON") && e.contains("column"), "{e}");
+        assert!(broken_call("read_file", "\"a.txt\"").unwrap().contains("JSON object"));
+        assert!(broken_call("", "{}").unwrap().contains("no tool name"));
+        assert!(broken_call("read_file", "").is_some());
     }
 
     #[test]

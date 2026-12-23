@@ -348,6 +348,7 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             loops: 0,
             shake: false,
             no_think: false,
+            fails: 0,
             smooth: 0,
         };
         let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control { crate::agent::Tools::Chat } else { crate::agent::Tools::None };

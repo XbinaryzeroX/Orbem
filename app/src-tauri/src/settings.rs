@@ -3,6 +3,18 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Limits one GGUF model has for itself; what is missing comes from the shared settings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ModelLimits {
+    pub gguf_code_tokens: Option<u32>,
+    pub gguf_code_tool_limit: Option<u32>,
+    pub gguf_code_continuations: Option<u32>,
+    pub gguf_reply_tokens: Option<u32>,
+    pub gguf_tool_limit: Option<u32>,
+    pub temperature: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -58,6 +70,10 @@ pub struct Settings {
     /// The context window's memory: on the gpu or in ram, and its precision (f16, q8_0, q4_0).
     pub hw_kv_place: String,
     pub hw_kv_type: String,
+    /// By model file name.
+    pub limits_by_model: std::collections::BTreeMap<String, ModelLimits>,
+    /// Look for a new Orbem version when the app starts.
+    pub check_updates: bool,
     /// What the agent may do on its own (llama.cpp models): manual | accept_edits | plan | auto | bypass
     pub permission_mode: String,
     /// deepest thinking + helper agents (spawn_subagent)
@@ -179,6 +195,8 @@ impl Default for Settings {
             hw_priority: "normal".into(),
             hw_kv_place: "gpu".into(),
             hw_kv_type: "q8_0".into(),
+            limits_by_model: Default::default(),
+            check_updates: true,
             permission_mode: "manual".into(),
             ultracode: false,
             fast_mode: false,
@@ -344,7 +362,36 @@ impl Settings {
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
+    /// These settings with the selected GGUF model's own limits filled in.
+    pub fn for_model(&self) -> Settings {
+        let mut s = self.clone();
+        let name = Path::new(&self.gguf_path).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if let Some(l) = self.limits_by_model.get(name).filter(|_| self.model_choice == "gguf") {
+            s.apply(l);
+        }
+        s
+    }
+
+    fn apply(&mut self, l: &ModelLimits) {
+        fn put<T: Copy>(to: &mut T, from: Option<T>) {
+            if let Some(v) = from {
+                *to = v;
+            }
+        }
+        put(&mut self.gguf_code_tokens, l.gguf_code_tokens);
+        put(&mut self.gguf_code_tool_limit, l.gguf_code_tool_limit);
+        put(&mut self.gguf_code_continuations, l.gguf_code_continuations);
+        put(&mut self.gguf_reply_tokens, l.gguf_reply_tokens);
+        put(&mut self.gguf_tool_limit, l.gguf_tool_limit);
+        put(&mut self.temperature, l.temperature);
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        for (name, l) in &self.limits_by_model {
+            let mut s = Settings { limits_by_model: Default::default(), ..self.clone() };
+            s.apply(l);
+            s.validate().map_err(|e| format!("{name}: {e}"))?;
+        }
         if !(512..=131072).contains(&self.context_tokens) {
             return Err("context size must be between 512 and 131072 tokens".into());
         }
@@ -524,6 +571,20 @@ mod tests {
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).gguf_ctx_now(), 1_048_576);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_model_can_have_its_own_limits() {
+        let mut s = Settings { model_choice: "gguf".into(), gguf_path: "/m/a.gguf".into(), ..Default::default() };
+        s.limits_by_model.insert("a.gguf".into(), ModelLimits { gguf_code_tokens: Some(32_768), temperature: Some(0.3), ..Default::default() });
+        s.validate().unwrap();
+        let a = s.for_model();
+        assert_eq!((a.gguf_code_tokens, a.temperature, a.gguf_tool_limit), (32_768, 0.3, 16));
+        assert_eq!(a.model_key(), s.model_key(), "limits don't reload the model");
+        s.gguf_path = "/m/b.gguf".into();
+        assert_eq!(s.for_model(), s);
+        s.limits_by_model.insert("b.gguf".into(), ModelLimits { gguf_tool_limit: Some(0), ..Default::default() });
+        assert!(s.validate().unwrap_err().starts_with("b.gguf"));
     }
 
     #[test]

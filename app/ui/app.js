@@ -713,6 +713,7 @@ ui.modelBtn.addEventListener("click", async () => {
       tip: "Speculative decoding: a small helper model guesses a few words ahead and the main model checks them in one go. Measured here: Qwen3.6 44 → 67 tok/s, Qwen3.8 3.8 → 9.5 tok/s. Answers don't change.",
       act: () => saveSettings({ fast_mode: !st.fast_mode }).then((r) => r && r.reloaded && showNote(`${st.fast_mode ? "Turning fast mode off" : "Turning fast mode on"}: reloading ${cur.label}…`)) },
     { icon: "brain", label: "Context window…", desc: `${fmtK(ctxNow())} tokens`, act: () => ctxMenu(ui.modelBtn) },
+    { icon: "plus", label: "Get more models…", act: () => openSettings("models") },
     { icon: "gear", label: "Model settings…", act: () => openSettings("model") },
   ]);
 });
@@ -2295,7 +2296,7 @@ function renderProjectPage() {
     <button class="ghost" data-p="back">${icon("back")} All projects</button>
     <div class="page-head" style="margin-top:8px"><h2>${esc(p.name)}</h2>
       <div class="row"><button class="ghost" data-p="edit">${icon("pencil")} Edit</button>
-      <button class="ghost" data-p="delete">${icon("trash")} Delete</button>
+      <button class="ghost danger" data-p="delete">${icon("trash")} Delete</button>
       <button class="primary" data-p="chat">＋ New chat</button></div></div>
     <div class="field"><span>Instructions</span><div class="muted" style="white-space:pre-wrap">${esc(p.instructions || "None. Add instructions to steer every chat in this project.")}</div></div>
     ${p.folder ? `<div class="field"><span>Folder</span><div class="muted">${esc(p.folder)}<br><small>Its CLAUDE.md / AGENTS.md are added to the instructions.</small></div></div>` : ""}
@@ -2379,7 +2380,7 @@ const SECTIONS = [
   { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" },
   { grp: "App" }, { id: "general", label: "General", icon: "gear" }, { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
-  { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" }, { id: "hardware", label: "GPU, CPU & RAM", icon: "chart" },
+  { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" }, { id: "hardware", label: "GPU, CPU & RAM", icon: "chart" }, { id: "models", label: "Get models", icon: "plus" },
   { grp: "Data & Privacy" }, { id: "import", label: "Import", icon: "export" }, { id: "archived", label: "Archived chats", icon: "archive" },
   { id: "storage", label: "Device storage", icon: "folder" }, { id: "data", label: "Data controls", icon: "database" }, { id: "usage", label: "Usage", icon: "chart" },
   { grp: "Integrations" }, { id: "plugins", label: "Plugins", icon: "plug" }, { id: "connectors", label: "Connectors", icon: "plug" }, { id: "browser", label: "Browser", icon: "globe" },
@@ -2425,16 +2426,18 @@ async function renderSettingsSection() {
       srow("GGUF file", "The .gguf model llama.cpp runs", `<input class="input" data-path="gguf_path" value="${esc(s.gguf_path || "")}">`, true) +
       srow("Diffusion model folder", "Dream 7B or DiffuCoder 7B (downloaded snapshot folder)", `<input class="input" data-path="diffusion_path" value="${esc(s.diffusion_path || "")}">`, true) +
       srow("GGUF context window", "Click the ring by the message box to change it. Use 64K for everyday work or up to 1M on supported models. Larger windows leave less GPU memory for the model.", "") +
+      limitScope() +
       srow("Code tokens per round", "Shared by the model and its helpers. After tool work, up to 1,024 tokens are reserved for a closing answer.",
-        `<input aria-label="Code tokens per round" class="input" style="width:110px" type="number" min="256" max="131072" data-num="gguf_code_tokens" value="${s.gguf_code_tokens}">`) +
+        limitInput("gguf_code_tokens", "Code tokens per round", 256, 131072)) +
       srow("Code tool calls per round", "A third identical call within the recent tool history still stops the loop.",
-        `<input aria-label="Code tool calls per round" class="input" style="width:110px" type="number" min="1" max="256" data-num="gguf_code_tool_limit" value="${s.gguf_code_tool_limit}">`) +
+        limitInput("gguf_code_tool_limit", "Code tool calls per round", 1, 256)) +
       srow("Automatic Code continuations", "Allow 0–4 extra rounds when tools make progress. Each round adds the budgets above. Set 0 to keep a single round.",
-        `<input aria-label="Automatic Code continuations" class="input" style="width:110px" type="number" min="0" max="4" data-num="gguf_code_continuations" value="${s.gguf_code_continuations}">`) +
+        limitInput("gguf_code_continuations", "Automatic Code continuations", 0, 4)) +
       srow("GGUF Chat tokens per reply", "Shared across the answer, thinking, tool instructions and helpers.",
-        `<input aria-label="GGUF tokens per reply" class="input" style="width:110px" type="number" min="256" max="131072" data-num="gguf_reply_tokens" value="${s.gguf_reply_tokens}">`) +
+        limitInput("gguf_reply_tokens", "GGUF tokens per reply", 256, 131072)) +
       srow("Chat tool calls per reply", "Includes helpers. Orbem also blocks a third identical call within a short sequence.",
-        `<input aria-label="Tool calls per reply" class="input" style="width:110px" type="number" min="1" max="256" data-num="gguf_tool_limit" value="${s.gguf_tool_limit}">`) +
+        limitInput("gguf_tool_limit", "Tool calls per reply", 1, 256) ) +
+      srow("Temperature", "0 uses what the model's makers recommend. Lower values are more predictable, higher ones more varied.", limitInput("temperature", "Temperature", 0, 2)) +
       srow("Model stall timeout (seconds)", "Stops a silent GGUF stream. Prompt processing and generated tokens reset the timer. Tool approvals can wait.",
         `<input aria-label="Model stall timeout in seconds" class="input" style="width:110px" type="number" min="15" max="900" data-num="gguf_stall_seconds" value="${s.gguf_stall_seconds}">`) +
       srow("Auto-compact at (%)", "With /autocompact on, Orbem can summarize between tool steps and before the next message. It keeps your current request.",
@@ -2443,7 +2446,6 @@ async function renderSettingsSection() {
       srow("Use my trained adapter", `${esc(adapterName(s))} on top of Granite-4.2-8B. Off = the base model (about 2× faster).`, sw("use_adapter", s.use_adapter)) +
       srow("Effort", "Low = quick, short. Medium = as trained. High/Max = Granite's thinking mode, longer answers, slower. Saved immediately.",
         seg("effort", s.effort || "medium", EFFORTS.map(([v, l]) => [v, l]))) +
-      srow("Temperature", "0 = deterministic (same answer every time). Higher = more varied.", `<input class="input" style="width:110px" type="number" min="0" max="2" step="any" data-num="temperature" value="${s.temperature}">`) +
       srow("Python output tokens", "Base output budget for the Python engine.", `<input class="input" style="width:110px" type="number" min="1" max="16384" step="1" data-num="max_new_tokens" value="${s.max_new_tokens}">`) +
       srow("Python context size", "Prompt and reply budget for the Python engine.", `<input class="input" style="width:110px" type="number" min="512" max="131072" step="1" data-num="context_tokens" value="${s.context_tokens}">`) +
       srow("Model folder", "config.json, tokenizer and .safetensors weights. Used as-is, never modified.", `<input class="input" data-path="model_path" value="${esc(s.model_path)}">`, true) +
@@ -2454,6 +2456,10 @@ async function renderSettingsSection() {
       `<div class="row" style="justify-content:flex-end;margin-top:14px"><span class="saved" id="model-saved"></span><button class="ghost" id="model-reload">${icon("regen")} Reload model</button><button class="primary" id="model-save">Save</button></div>`;
   } else if (sec === "hardware") {
     html = hardwarePage(head);
+  } else if (sec === "models") {
+    html = head("Get models", "Download a GGUF model from Hugging Face. It's saved in the AI-Models folder in your home folder and appears in the model menu when it's complete.") +
+      `<form class="get-form" id="get-form"><input class="input" id="get-link" aria-label="Hugging Face link" placeholder="https://huggingface.co/owner/model-GGUF" value="${esc(getModels.link)}" autocomplete="off" spellcheck="false"><button class="primary" id="get-find">Find</button></form>
+      <div id="get-job" aria-live="polite"></div><div id="get-list"></div>`;
   } else if (sec === "appearance") {
     html = head("Appearance", "") +
       srow("Theme", "", seg("theme", s.theme, [["dark", "Dark"], ["light", "Light"], ["system", "System"]])) +
@@ -2587,7 +2593,7 @@ async function renderSettingsSection() {
     const arch = await invoke("list_conversations", { archived: true });
     html = head("Archived chats", "Archived chats are hidden from the sidebar but still searchable.") +
       (arch.length ? `<div class="list">${arch.map((c) => `<div class="list-item" data-arch="${c.id}"><span class="t">${esc(c.title)}</span><small>${fmtDate(c.updated_at)}</small>
-        <button class="ghost" data-unarch="${c.id}">Unarchive</button><button class="ghost" data-delarch="${c.id}">${icon("trash")}</button></div>`).join("")}</div>`
+        <button class="ghost" data-unarch="${c.id}">Unarchive</button><button class="ghost danger" data-delarch="${c.id}" title="Delete" aria-label="Delete chat">${icon("trash")}</button></div>`).join("")}</div>`
         : '<div class="empty-box">No archived chats.</div>');
   } else if (sec === "usage") {
     const u = await invoke("usage_stats");
@@ -2599,7 +2605,8 @@ async function renderSettingsSection() {
       <p class="muted" style="margin-top:16px">Thumbs up/down are saved with each reply; they can become preference data for training the next version of your model.</p>`;
   } else if (sec === "about") {
     html = head("About Orbem", "A local desktop chat and coding agent for your own models.") +
-      srow("App", "Orbem 0.1 · Rust + Tauri 2 · runs fully offline", "") +
+      `<div id="update-box"></div>` +
+      srow("Look for updates", "Asks GitHub once each time Orbem starts. Uses your GitHub CLI sign-in.", sw("check_updates", s.check_updates !== false)) +
       srow("Model", esc([state.status.model, state.status.adapter].filter(Boolean).join(" + ") || "not loaded"), "") +
       srow("Inference", esc(state.status.backend || ""), "") +
       srow("Device", esc(state.status.device || "not loaded"), "") +
@@ -2609,6 +2616,12 @@ async function renderSettingsSection() {
   hydrateIcons(body);
   if (sec === "model") renderModelStatusTable();
   if (sec === "hardware") { renderHardwareUse(); refreshHardware(); }
+  if (sec === "models") {
+    $("#get-form").onsubmit = (e) => { e.preventDefault(); findModels(); };
+    renderFound(); renderDownload();
+    if (!hw.info) refreshHardware().then(renderFound);
+  }
+  if (sec === "about") renderUpdate();
   if (sec === "personalization") { const ci = $("#ci"); const upd = () => ($("#ci-count").textContent = `${ci.value.length} / 4000`); ci.oninput = upd; upd(); }
 }
 function adapterName(s) { const parts = (s.adapter_path || "").split(/[\\/]/).filter(Boolean); return (parts.at(-1) === "adapter" ? parts.at(-2) : parts.at(-1)) || "adapter"; }
@@ -2617,6 +2630,20 @@ function renderModelStatusTable() { const t = $("#model-status-table"); if (t) t
 // ---------------------------------------------------------------- settings: GPU, CPU & RAM
 // Changes wait in hw.draft until Save, because every one of them reloads the model.
 const HW_DEFAULTS = { hw_mode: "auto", hw_gpus: [], hw_gpu_limit_mib: 0, gguf_gpu_margin_mib: 1536, hw_ram_limit_mib: 0, hw_cache_ram_mib: 2048, hw_ram_mode: "auto", hw_threads: 0, hw_priority: "normal", hw_kv_place: "gpu", hw_kv_type: "q8_0" };
+// limits for every model, or only for the one that is selected
+let limitsFor = null;
+const ownLimits = () => (state.settings.limits_by_model || {})[fileName(state.settings.gguf_path || "")] || {};
+const limitsAreOwn = () => state.settings.model_choice === "gguf" && (limitsFor ?? (Object.keys(ownLimits()).length ? "one" : "all")) === "one";
+function limitScope() {
+  if (state.settings.model_choice !== "gguf") return "";
+  const own = limitsAreOwn(), name = currentModel()?.label || fileName(state.settings.gguf_path || "");
+  return srow("Limits below apply to", own ? `Only ${esc(name)}. Anything you leave at the shared value follows it.` : "Every GGUF model that has no limits of its own",
+    `<span class="seg" data-limits>${[["all", "All models"], ["one", "This model"]].map(([v, l]) => `<button data-v="${v}" class="${(v === "one") === own ? "on" : ""}" aria-pressed="${(v === "one") === own}">${l}</button>`).join("")}</span>`);
+}
+function limitInput(key, label, min, max) {
+  const own = limitsAreOwn(), v = (own ? ownLimits()[key] : null) ?? state.settings[key];
+  return `<input aria-label="${label}" class="input" style="width:110px" type="number" min="${min}" max="${max}" step="${key === "temperature" ? "any" : 1}" data-${own ? "own" : "num"}="${key}" value="${v}">`;
+}
 const hw = { info: null, draft: {}, asking: false };
 const hwGb = (mib) => `${(mib / 1024).toFixed(1).replace(/\.0$/, "")} GB`;
 const hwFill = (v, min, max) => `${((v - min) / (max - min || 1)) * 100}%`;
@@ -2694,6 +2721,102 @@ async function saveHardware() {
     renderHardwareUse();
     $("#hw-saved").textContent = r.reloaded ? "Saved. Reloading the model…" : "Saved";
   } catch { /* saveSettings showed why */ }
+}
+
+// ---------------------------------------------------------------- settings: get models
+const getModels = { link: "", found: null, error: "", job: null };
+const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+const working = (btn, on) => { if (btn) { btn.toggleAttribute("data-busy", on); btn.disabled = on; } };
+/// Rough: the model plus some room for its context.
+function fitText(size) {
+  const i = hw.info, need = size / 1048576 * 1.15;
+  if (!i || !i.ram_total_mib) return "";
+  const gpu = i.gpus.reduce((n, g) => n + g.total_mib, 0);
+  if (gpu && need < gpu * 0.92) return "Should fit on your GPU";
+  if (need < gpu * 0.9 + i.ram_total_mib * 0.75) return gpu ? "Should run on GPU and CPU together, slower" : "Should run on the CPU";
+  return "Probably too big for this computer";
+}
+async function findModels() {
+  const btn = $("#get-find");
+  Object.assign(getModels, { link: $("#get-link").value.trim(), found: null, error: "" });
+  working(btn, true);
+  try { getModels.found = await invoke("find_models", { link: getModels.link }); } catch (e) { getModels.error = errText(e); }
+  working(btn, false);
+  renderFound();
+}
+function renderFound() {
+  const box = $("#get-list"), f = getModels.found;
+  if (!box) return;
+  if (getModels.error) return void (box.innerHTML = `<p class="error" role="alert">${esc(getModels.error)}</p>`);
+  if (!f) return void (box.innerHTML = `<p class="muted">Paste the link of a model page, a folder or a single file. Smaller versions of the same model are faster and a little less accurate.</p>`);
+  if (f.others.length) return void (box.innerHTML = `<h3 class="get-title">${esc(f.repo)}</h3><p class="muted">This page has the original files, which Orbem can't run. These pages have the model as GGUF:</p>` +
+    f.others.map((r) => srow(esc(r), "", `<button class="ghost" data-find="${esc(r)}">Show files</button>`)).join(""));
+  const busy = ["downloading", "checking"].includes(getModels.job?.state);
+  box.innerHTML = `<h3 class="get-title">${esc(f.repo)}</h3>${f.vision ? `<p class="muted">Can read images. Its image reader (${bytes(f.vision.size)}) is included.</p>` : ""}` +
+    f.choices.map((c) => srow(esc(c.name), [bytes(c.size), fitText(c.size)].filter(Boolean).join(". "),
+      c.have ? `<span class="muted">Downloaded</span>` : `<button class="ghost" data-get="${esc(c.name)}"${busy ? " disabled" : ""}>Download</button>`)).join("");
+}
+async function startModelDownload(name, btn) {
+  working(btn, true);
+  try { await invoke("download_model", { link: getModels.link, name }); } catch (e) { showNote(errText(e), true); }
+  working(btn, false);
+  getModels.job = await invoke("download_progress").catch(() => null);
+  renderDownload(); renderFound();
+}
+function renderDownload() {
+  const box = $("#get-job"), j = getModels.job;
+  if (!box) return;
+  if (!j || j.state === "stopped" && !j.total) return void (box.innerHTML = "");
+  const pct = j.total ? (j.done / j.total) * 100 : 0, left = j.per_second ? (j.total - j.done) / j.per_second : 0;
+  const time = left > 5400 ? `about ${Math.round(left / 3600)} h left` : left > 90 ? `about ${Math.round(left / 60)} min left` : left ? "about a minute left" : "";
+  const line = { downloading: [`${bytes(j.done)} of ${bytes(j.total)}`, j.per_second ? `${bytes(j.per_second)} per second` : "", time].filter(Boolean).join(", "), checking: "Checking what is already downloaded…",
+    done: "Ready to use", stopped: `Stopped at ${bytes(j.done)} of ${bytes(j.total)}. Download it again to go on from there.`, error: j.error }[j.state];
+  const going = j.state === "downloading" || j.state === "checking";
+  box.innerHTML = `<div class="get-job"><div class="hw-bar"><div><b>${esc(j.name)}</b><span class="muted">${going ? Math.floor(pct) + "%" : ""}</span></div>${going ? `<i role="progressbar" aria-valuenow="${Math.floor(pct)}" aria-label="Download"><u style="width:${pct}%"></u></i>` : ""}</div>
+    <div class="get-line"><span class="${j.state === "error" ? "error" : "muted"}">${esc(line || "")}</span>${going ? `<button class="ghost sm" id="get-stop">Stop</button>` : j.state === "done" ? `<button class="primary sm" id="get-use">Use this model</button>` : ""}</div></div>`;
+}
+function onDownload(p) {
+  const was = getModels.job?.state;
+  getModels.job = p;
+  renderDownload();
+  if (p.state === was) return;
+  if (p.state === "done" && getModels.found) getModels.found.choices.filter((c) => c.name === p.name).forEach((c) => (c.have = true));
+  renderFound();
+  const away = !(state.view === "settings" && state.settingsSection === "models");
+  if (p.state === "done" && away) showNote(`${p.name} is downloaded.`, false, { label: "Use it", act: useDownloaded });
+  if (p.state === "error" && away) showNote(`${p.name}: ${p.error}`, true);
+}
+async function useDownloaded() {
+  state.models = await invoke("list_models").catch(() => state.models || []);
+  const m = state.models.find((x) => x.path === getModels.job?.path);
+  if (m) await switchModel(m).catch(() => {}); else showNote("The model isn't in the menu. Open the model menu to look for it.", true);
+}
+
+// ---------------------------------------------------------------- settings: updates
+const upd = { version: "", release: null, state: "", error: "" };   // state: "" | checking | installing | installed
+function renderUpdate() {
+  const box = $("#update-box");
+  if (!box) return;
+  const r = upd.release, linux = document.documentElement.dataset.platform === "linux";
+  const say = upd.state === "installed" ? (linux ? "Installed. Close Orbem and open it again to use it." : "Installed. Restart Orbem to use it.")
+    : upd.state === "installing" ? `Downloading Orbem ${r.tag}…` : upd.error ? `<span class="error" role="alert">${esc(upd.error)}</span>`
+    : r?.newer ? `Orbem ${esc(r.tag)} is available${r.size ? ` (${bytes(r.size)})` : ""}. Your chats and settings stay.` : r ? "You have the latest version." : "";
+  const btn = upd.state === "installed" ? (linux ? "" : `<button class="primary" id="up-restart">Restart Orbem</button>`)
+    : r?.newer ? `<button class="primary" id="up-install"${upd.state ? " data-busy disabled" : ""}>Update to ${esc(r.tag)}</button>` : `<button class="ghost" id="up-check"${upd.state ? " data-busy disabled" : ""}>Check for updates</button>`;
+  box.innerHTML = srow(`Orbem ${esc(upd.version)}`, say, btn) + (r?.newer && r.notes ? `<details class="up-notes"><summary>What's new in ${esc(r.tag)}</summary><div class="body" id="up-notes"></div></details>` : "");
+  if (r?.newer && r.notes) invoke("render_markdown", { text: r.notes }).then((h) => { const n = $("#up-notes"); if (n) n.innerHTML = h; }).catch(() => {});
+}
+async function checkUpdate(quiet) {
+  if (upd.state) return;
+  Object.assign(upd, { state: "checking", error: "" }); renderUpdate();
+  try { upd.release = await invoke("check_update"); } catch (e) { if (!quiet) upd.error = errText(e); }
+  upd.state = ""; renderUpdate();
+  if (quiet && upd.release?.newer) showNote(`Orbem ${upd.release.tag} is available.`, false, { label: "See update", act: () => openSettings("about") });
+}
+async function installUpdate() {
+  Object.assign(upd, { state: "installing", error: "" }); renderUpdate();
+  try { await invoke("install_update"); upd.state = "installed"; } catch (e) { upd.state = ""; upd.error = errText(e); }
+  renderUpdate();
 }
 
 const settingsBody = $("#settings-body");
@@ -2800,6 +2923,9 @@ settingsBody.addEventListener("click", async (e) => {
     await saveSettings({ [key]: !t.classList.contains("on") }).catch(() => {});
     return renderSettingsSection();
   }
+  if (t.closest("[data-limits]")) { limitsFor = t.dataset.v; return renderSettingsSection(); }
+  if (t.dataset.find) { $("#get-link").value = t.dataset.find; return findModels(); }
+  if (t.dataset.get) return startModelDownload(t.dataset.get, t);
   const hwSeg = t.closest("[data-hw]");
   if (hwSeg && t.dataset.v) {
     hwSet(hwSeg.dataset.hw, t.dataset.v);
@@ -2834,6 +2960,13 @@ settingsBody.addEventListener("click", async (e) => {
       const patch = {};
       settingsBody.querySelectorAll("[data-num]").forEach((i) => (patch[i.dataset.num] = Number(i.value)));
       settingsBody.querySelectorAll("[data-path]").forEach((i) => (patch[i.dataset.path] = i.value.trim()));
+      const own = [...settingsBody.querySelectorAll("[data-own]")];
+      if (own.length) {
+        const all = { ...(state.settings.limits_by_model || {}) }, name = fileName(state.settings.gguf_path || ""), mine = {};
+        for (const i of own) if (Number(i.value) !== state.settings[i.dataset.own]) mine[i.dataset.own] = Number(i.value);
+        if (Object.keys(mine).length) all[name] = mine; else delete all[name];
+        patch.limits_by_model = all;
+      }
       settingsBody.querySelectorAll("[data-switch]").forEach((b) => (patch[b.dataset.switch] = b.classList.contains("on")));
       try {
         const r = await saveSettings(patch);
@@ -2843,6 +2976,11 @@ settingsBody.addEventListener("click", async (e) => {
     }
     case "model-reload": return invoke("reload_model");
     case "model-hw": return openSettings("hardware");
+    case "get-stop": return invoke("stop_download");
+    case "get-use": return useDownloaded();
+    case "up-check": return checkUpdate(false);
+    case "up-install": return installUpdate();
+    case "up-restart": return invoke("restart_app").catch((err) => showNote(errText(err), true));
     case "hw-save": return saveHardware();
     case "hw-reset": for (const [k, d] of Object.entries(HW_DEFAULTS)) hwSet(k, d); return renderSettingsSection();
     case "hw-unload":
@@ -3780,6 +3918,7 @@ async function init() {
   style.textContent = await invoke("code_css");
   document.head.appendChild(style);
 
+  await listen("model-download", (e) => onDownload(e.payload));
   await listen("model-status", (e) => { state.status = e.payload; renderStatus(); });
   const onPiece = (kind) => (e) => {
     const s = state.stream;
@@ -3912,8 +4051,12 @@ async function init() {
   state.settings = await invoke("get_settings");
   applyAppearance(); renderProfile();
   // a test or development copy says so in the title bar, so it is never mistaken for your real Orbem
+  invoke("app_version").then((v) => (upd.version = v)).catch(() => {});
   invoke("data_profile").then((d) => {
-    if (!d || !d.profile) return;
+    if (!d || !d.profile) {
+      if (state.settings.check_updates !== false) setTimeout(() => checkUpdate(true), 8000);
+      return;
+    }
     const logo = document.querySelector(".tb-logo");
     if (logo) logo.insertAdjacentHTML("afterend", `<span class="profile-badge" title="Separate data in ${esc(d.data_dir)}. Your real chats are not shown here.">${esc(d.profile)} copy</span>`);
   }).catch(() => {});

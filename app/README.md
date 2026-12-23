@@ -7,6 +7,8 @@ model files and inference runtime installed separately.
 
 ## Update a portable copy
 
+Newer versions update themselves in Settings → About. The steps below are for older copies.
+
 Use PowerShell in the folder containing `orbem.exe`. If your old download has a versioned name, rename it
 to `orbem.exe` once so your shortcut can always launch the same file. Close Orbem before updating.
 
@@ -103,6 +105,13 @@ fails with a clear message.
   - Bars show what is in use now and what the loaded model takes. **Unload model** gives the memory back. **Reset** returns to
     automatic.
   - On Windows, Automatic can't see GPU memory used by other apps. Set a GPU limit if you run games or other models beside it.
+- **Get models** (in Settings and the model menu): paste a Hugging Face link and choose a size. Orbem says whether it should fit
+  your computer, continues interrupted downloads and checks every file. A link without GGUF files shows pages that have them.
+- **Limits for each model:** in Settings → Model & effort, choose **This model** to give it its own token limits, tool limits and temperature.
+- **Recovers from model mistakes** (llama.cpp models): after a broken tool call or an empty reply, Orbem tells the model what was
+  wrong and lets it try again, up to three times in a row.
+- **Updates:** Settings → About finds and installs new versions through GitHub CLI and keeps the old one as `.bak`. On Ubuntu, close
+  Orbem and open it again afterwards. Switch off **Look for updates** to stop the check at startup.
 - **In every chat:** `@` attaches a file from the chat's folder, and **Branch**
   continues from an earlier reply in a new chat (a Code chat without a project gets a copy of its files).
 - **Look: "Mono glass".** The UI is black and white only. The window is transparent, and Windows 11's **Acrylic**
