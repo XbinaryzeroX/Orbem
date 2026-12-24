@@ -59,6 +59,16 @@ pub fn resolve_cd(cwd: &Path, arg: &str, home: &Path) -> Result<PathBuf, String>
     Ok(PathBuf::from(t.display().to_string().trim_start_matches(r"\\?\")))
 }
 
+/// Where a terminal belongs: in the chat's folder, as long as nobody has run anything in it. After that it
+/// stays where it is, so it never moves under you. A start folder chosen in Settings wins. None: leave it.
+pub fn home_for(used: bool, chosen: &str, chat: Option<PathBuf>, start: &Path) -> Option<PathBuf> {
+    if used {
+        return None;
+    }
+    let chosen = Some(chosen.trim()).filter(|c| !c.is_empty()).map(PathBuf::from);
+    Some(chosen.or(chat).filter(|c| c.is_dir()).unwrap_or_else(|| start.to_path_buf()))
+}
+
 impl Terminal {
     pub fn new(app: AppHandle, cwd: PathBuf, tab: u32) -> Arc<Self> {
         Arc::new(Self { app, tab, cwd: Mutex::new(cwd), running: Mutex::new(None), next: AtomicU64::new(1) })
@@ -74,6 +84,11 @@ impl Terminal {
 
     fn emit_exit(&self, id: u64, code: Option<i32>) {
         let _ = self.app.emit("term-exit", Exit { tab: self.tab, id, code, cwd: self.cwd() });
+    }
+
+    /// a command was started here before (also `cd`)
+    pub fn used(&self) -> bool {
+        self.next.load(Ordering::SeqCst) > 1
     }
 
     pub fn set_cwd(&self, dir: &Path) {
@@ -215,6 +230,21 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_terminal_follows_the_chat_and_a_used_one_stays() {
+        let (start, chat) = (std::env::temp_dir(), std::env::temp_dir().join(format!("orbem-term-{}", uuid::Uuid::new_v4())));
+        let go = |used, chosen| home_for(used, chosen, Some(chat.clone()), &start);
+        assert_eq!(go(false, ""), Some(start.clone())); // the chat's folder doesn't exist yet
+        std::fs::create_dir_all(&chat).unwrap();
+        assert_eq!(go(false, " "), Some(chat.clone()));
+        assert_eq!(home_for(false, "", None, &start), Some(start.clone()));
+        assert_eq!(go(true, ""), None);
+        let mine = chat.join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        assert_eq!(go(false, &mine.display().to_string()), Some(mine));
+        let _ = std::fs::remove_dir_all(&chat);
+    }
 
     #[test]
     fn cd_resolution() {

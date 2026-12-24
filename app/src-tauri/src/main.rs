@@ -1703,12 +1703,21 @@ fn terminal_kill(state: State<'_, AppState>, tab: Option<u32>) -> R<bool> {
     term_tab(&state, tab)?.kill()
 }
 
+/// Bring a terminal nobody used yet to the chat's folder, and say where the terminal is.
 #[tauri::command]
-fn terminal_cwd(state: State<'_, AppState>, tab: Option<u32>) -> String {
-    term_tab(&state, tab).map(|t| t.cwd()).unwrap_or_default()
+fn terminal_here(state: State<'_, AppState>, tab: Option<u32>, conversation_id: Option<String>, project_id: Option<String>) -> R<String> {
+    let t = term_tab(&state, tab)?;
+    let chosen = state.settings.lock().unwrap().terminal_start.clone();
+    if !t.used() {
+        let chat = chat_folder(&state, conversation_id.as_deref(), project_id.as_deref()).ok();
+        if let Some(dir) = terminal::home_for(t.used(), &chosen, chat, &state.term_start) {
+            t.set_cwd(&dir);
+        }
+    }
+    Ok(t.cwd())
 }
 
-/// A new terminal tab (its own session), starting in the same folder as the first one.
+/// A new terminal tab (its own session). It goes to the chat's folder when it's shown (terminal_here).
 #[tauri::command]
 fn terminal_new_tab(app: AppHandle, state: State<'_, AppState>) -> u32 {
     let mut tabs = state.terminals.lock().unwrap();
@@ -2222,7 +2231,7 @@ fn main() {
             pick_folder,
             terminal_run,
             terminal_kill,
-            terminal_cwd,
+            terminal_here,
             terminal_new_tab,
             terminal_close_tab,
             browser_open,

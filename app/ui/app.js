@@ -2579,7 +2579,7 @@ async function renderSettingsSection() {
   } else if (sec === "terminal") {
     html = head("Terminal", "The terminal (Ctrl+`) only runs commands you start. The model never runs anything by itself.") +
       srow("Shell", "", seg("terminal_shell", s.terminal_shell || "powershell", [["powershell", "PowerShell"], ["cmd", onLinux ? "Bash" : "Command Prompt"]])) +
-      srow("Start folder", "Where the terminal starts (empty = the project folder). Takes effect next launch.", `<input class="input" data-field="terminal_start" value="${esc(s.terminal_start || "")}" placeholder="${esc(s.project_root)}">`) +
+      srow("Start folder", "Where terminals start (empty = the folder of the chat you're in).", `<input class="input" data-field="terminal_start" value="${esc(s.terminal_start || "")}" placeholder="${esc(s.project_root)}">`) +
       srow("Open the terminal", "", `<button class="ghost" id="t-open">${icon("terminal")} Open</button>`);
   } else if (sec === "git") {
     const st = await invoke("git_status", { folder: s.project_root });
@@ -3346,7 +3346,11 @@ function setTerminal(open) {
   showPane("terminal");
   refreshCwd(); term.cmd.focus();
 }
-async function refreshCwd() { $("#term-cwd").textContent = await invoke("terminal_cwd", { tab: term.tab }); }
+// a terminal nobody has used yet follows the chat you are in (terminal.rs, home_for)
+async function refreshCwd() {
+  const tab = term.tab, dir = await invoke("terminal_here", { tab, ...chatRef() }).catch(() => "");
+  if (tab === term.tab) $("#term-cwd").textContent = dir;
+}
 // ---- tabs: every tab is its own PowerShell session (folder, history, running command, output)
 term.tab = 1;
 term.tabs = [{ id: 1, pre: term.out }];
@@ -3404,12 +3408,13 @@ async function termRun(command) {
   if (!c) return;
   if (term.running) return showNote("A command is still running in the terminal. Stop it first.", true);
   if (c === "cls" || c === "clear") { term.out.textContent = ""; return; }
+  term.running = -1; // starting
   setTerminal(true);
+  await refreshCwd();
   term.history.push(c); term.hpos = -1;
   termWrite(`\n${$("#term-cwd").textContent}> ${c}\n`, "cmd");
   term.lastCmd = c; term.lastOut = "";
   try {
-    term.running = -1; // starting
     const id = await invoke("terminal_run", { command: c, tab: term.tab });
     if (term.exited.has(id)) { term.running = null; return; } // already finished
     term.running = id;
@@ -3788,7 +3793,7 @@ function renderPanel() {
 pn.el.addEventListener("click", (e) => {
   const x = e.target.closest("[data-paneclose]"), tab = e.target.closest("[data-pane]"), go = e.target.closest("[data-paneopen]");
   if (x) return closePane(x.dataset.paneclose);
-  if (tab) { showPane(tab.dataset.pane); if (tab.dataset.pane === "changes") renderChanges(); return; }
+  if (tab) { showPane(tab.dataset.pane); if (tab.dataset.pane === "changes") renderChanges(); if (tab.dataset.pane === "terminal") refreshCwd(); return; }
   if (go) PANES[go.dataset.paneopen].open();
 });
 pn.el.addEventListener("auxclick", (e) => { const t = e.target.closest("[data-pane]"); if (t && e.button === 1) closePane(t.dataset.pane); });
@@ -3831,7 +3836,7 @@ function parseDiff(text) {
   }
   return files;
 }
-function changesSoon() { clearTimeout(ch.timer); ch.timer = setTimeout(() => { if (!PANES.changes.el.hidden) renderChanges(); }, 500); }
+function changesSoon() { clearTimeout(ch.timer); ch.timer = setTimeout(() => { if (!PANES.changes.el.hidden) renderChanges(); if (!term.el.hidden) refreshCwd(); }, 500); }
 async function renderChanges() {
   const run = ++ch.run, box = $("#ch-body"), say = (h, p) => { $("#ch-info").innerHTML = ""; $("#ch-review").hidden = true; box.innerHTML = `<div class="ch-none"><b>${esc(h)}</b><p>${esc(p)}</p></div>`; };
   const at = await invoke("project_check", { ...chatRef(), command: null }).then((r) => r.folder, () => "");

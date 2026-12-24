@@ -180,8 +180,9 @@ fails with a clear message.
 - **Messages:** Copy, Edit and resend (↑ in an empty box edits your last message), 👍/👎 (saved for future
   preference training), Read aloud (Windows voices), Regenerate and stats. Files (code, text, .md) can be
   attached or dragged in.
-- **Terminal** (Ctrl+`): PowerShell in the side panel. The working folder persists (`cd` works), output streams, and you
-  can **Stop**, Clear and **Add output to chat**.
+- **Terminal** (Ctrl+`): PowerShell in the side panel. It starts in the folder of the chat you are in and stays there once
+  you use it. The working folder persists (`cd` works), output streams, and you can **Stop**, Clear and **Add output to
+  chat**.
   - Shell code blocks in replies get **▶ Run in terminal**. One-liners are put in the prompt for you to press
     Enter; scripts ask for confirmation first. The model never runs anything by itself.
 - **Browser** (Ctrl+Shift+B): a real web view in the side panel, with back, forward, reload, address and search
