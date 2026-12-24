@@ -22,6 +22,9 @@ if (!hasSpeech) {
 // ---------------------------------------------------------------- icons
 const ICONS = {
   panel: '<path d="M5.6 4L18.4 4C20.16 4 21 4.84 21 6.6L21 17.4C21 19.16 20.16 20 18.4 20L5.6 20C3.84 20 3 19.16 3 17.4L3 6.6C3 4.84 3.84 4 5.6 4Z"/><path d="M9 4v16"/>',
+  panelRight: '<path d="M5.6 4L18.4 4C20.16 4 21 4.84 21 6.6L21 17.4C21 19.16 20.16 20 18.4 20L5.6 20C3.84 20 3 19.16 3 17.4L3 6.6C3 4.84 3.84 4 5.6 4Z"/><path d="M15 4v16"/>',
+  diff: '<path d="M12 3v12M6 9h12M6 20h12"/>',
+  expand: '<path d="M14 4.5h5.5V10M19.5 4.5 13 11M10 19.5H4.5V14M4.5 19.5 11 13"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
@@ -373,7 +376,7 @@ function setPage(page, fresh = true) {
   state.page = page;
   localStorage.setItem("orbemPage", page);
   applyPage();
-  if (page === "chat") { setTerminal(false); state.currentProject = null; }
+  if (page === "chat") { closePane("changes"); setTerminal(false); state.currentProject = null; }
   if (fresh) newChat(page === "chat" ? null : state.currentProject);
   renderSidebar(); renderRecentCards(); renderPermBtn?.();
 }
@@ -385,7 +388,6 @@ applyPage();
 
 // icon rail (left strip)
 const RAIL = {
-  home: () => { state.currentAssistant = null; newChat(null); },
   projects: () => showView("projects"),
   review: () => showView("review"),
   customize: () => openCustomize(),
@@ -403,7 +405,7 @@ const RAIL = {
 };
 function renderRail() {
   const v = state.view;
-  const active = v === "chat" ? "home" : v === "project" ? "projects" : v;
+  const active = v === "project" ? "projects" : v;
   document.querySelectorAll("[data-rail]").forEach((b) => b.classList.toggle("active", b.dataset.rail === active));
 }
 document.querySelector("#rail").addEventListener("click", (e) => {
@@ -435,12 +437,22 @@ for (const list of [ui.pinned, ui.recent]) {
 
 // the sidebar (chat list) can be hidden; the icon rail always stays
 function setSidebar(collapsed) {
+  sideMadeRoom = false;   // your own choice counts from here on
   ui.sidebar.classList.toggle("hidden-panel", collapsed);
   $("#toggle-side").classList.toggle("on", !collapsed);
   localStorage.setItem("sidebarCollapsed", collapsed ? "1" : "0");
   if (typeof syncBrowserBounds === "function") syncBrowserBounds();
 }
 const sidebarHidden = () => ui.sidebar.classList.contains("hidden-panel");
+// in a narrow window the left sidebar shrinks to its icons while the right panel is open, and comes back after
+let sideMadeRoom = false;
+function makeRoom(open) {
+  if (open && window.innerWidth < 1000 && !sidebarHidden()) sideMadeRoom = true;
+  else if (open || !sideMadeRoom) return;
+  else sideMadeRoom = false;
+  ui.sidebar.classList.toggle("hidden-panel", open);
+  $("#toggle-side").classList.toggle("on", !open);
+}
 $("#toggle-side").addEventListener("click", () => setSidebar(!sidebarHidden()));
 $("#nav-new").addEventListener("click", () => { state.currentAssistant = null; newChat(null); });
 $("#nav-search").addEventListener("click", openSearch);
@@ -544,6 +556,7 @@ function showView(v) {
   recordNav();
 }
 function renderTopbar() {
+  changesSoon();   // another chat can mean another folder
   const c = state.view === "chat" && state.current ? convById(state.current) : null;
   ui.title.textContent = c ? c.title : "";
   ui.convMenuBtn.hidden = !c;
@@ -3329,11 +3342,9 @@ $("#review-page").addEventListener("click", async (e) => {
 // ---------------------------------------------------------------- terminal
 const term = { el: $("#terminal"), out: $("#term-out"), cmd: $("#term-cmd"), running: null, exited: new Set(), history: [], hpos: -1, lastCmd: "", lastOut: "" };
 function setTerminal(open) {
-  term.el.hidden = !open;
-  $("#toggle-term").classList.toggle("on", open);
-  if (open) { refreshCwd(); term.cmd.focus(); }
-  syncBrowserBounds();
-  syncMode();
+  if (!open) return closePane("terminal");
+  showPane("terminal");
+  refreshCwd(); term.cmd.focus();
 }
 async function refreshCwd() { $("#term-cwd").textContent = await invoke("terminal_cwd", { tab: term.tab }); }
 // ---- tabs: every tab is its own PowerShell session (folder, history, running command, output)
@@ -3416,8 +3427,6 @@ term.cmd.addEventListener("keydown", (e) => {
   }
   if (e.key === "c" && e.ctrlKey && term.running && !term.cmd.selectionEnd) { e.preventDefault(); invoke("terminal_kill", { tab: term.tab }); }
 });
-$("#toggle-term").addEventListener("click", () => setTerminal(term.el.hidden));
-$("#term-close").addEventListener("click", () => setTerminal(false));
 $("#term-clear").addEventListener("click", () => (term.out.textContent = ""));
 $("#term-stop").addEventListener("click", () => invoke("terminal_kill", { tab: term.tab }));
 $("#term-to-chat").addEventListener("click", () => termToChat());
@@ -3509,16 +3518,15 @@ function syncBrowserBounds() {
 const cv = { panel: $("#canvas-panel"), list: [], cur: null, ver: -1, editing: false };
 const cvContent = () => (cv.cur && cv.cur.versions[cv.ver] && cv.cur.versions[cv.ver].content) || "";
 async function openCanvas(idOrTitle) {
-  if (!state.current) return;
+  if (!state.current) return showNote("Open a chat first: a canvas belongs to a chat.");
   cv.list = await invoke("list_canvases", { conversationId: state.current }).catch(() => []);
   const c = cv.list.find((x) => x.id === idOrTitle || x.title.toLowerCase() === String(idOrTitle || "").toLowerCase()) || cv.list[cv.list.length - 1];
-  if (!c) return showNote("This canvas is gone.", true);
+  if (!c) return showNote(idOrTitle ? "This canvas is gone." : "This chat has no canvas yet. Ask Orbem to write a document or some code.", !!idOrTitle);
   cv.cur = c; cv.ver = c.versions.length - 1; cv.editing = false;
-  if (!br.panel.hidden) setBrowser(false);
-  if (cv.panel.hidden) { cv.panel.hidden = false; animateIn(cv.panel, "page-in"); }
+  showPane("canvas");
   renderCanvas();
 }
-function closeCanvas() { cv.panel.hidden = true; cv.cur = null; }
+function closeCanvas() { closePane("canvas"); }
 async function renderCanvas() {
   const c = cv.cur; if (!c) return;
   const v = c.versions[cv.ver] || {};
@@ -3533,7 +3541,6 @@ async function renderCanvas() {
 }
 $("#cv-prev").addEventListener("click", () => { if (cv.ver > 0) { cv.ver--; renderCanvas(); } });
 $("#cv-next").addEventListener("click", () => { if (cv.cur && cv.ver < cv.cur.versions.length - 1) { cv.ver++; renderCanvas(); } });
-$("#cv-close").addEventListener("click", closeCanvas);
 $("#cv-copy").addEventListener("click", (e) => copyText(cv.editing ? $("#cv-text").value : cvContent(), e.currentTarget));
 $("#cv-save").addEventListener("click", async () => {
   const c = cv.cur; if (!c) return;
@@ -3557,12 +3564,9 @@ $("#cv-edit").addEventListener("click", async () => {
 });
 
 function setBrowser(open) {
-  if (open && !cv.panel.hidden) closeCanvas();
-  br.panel.hidden = !open;
-  $("#toggle-browser").classList.toggle("on", open);
-  syncBrowserBounds();
-  syncMode();
-  if (open && !br.opened) br.url.focus();
+  if (!open) return closePane("browser");
+  showPane("browser");
+  if (!br.opened) br.url.focus();
 }
 async function browserGo(input) {
   if (!input.trim()) return;
@@ -3730,8 +3734,6 @@ $("#br-site").addEventListener("click", () => site.folder && invoke("open_folder
 
 br.url.addEventListener("keydown", (e) => { if (e.key === "Enter") browserGo(br.url.value); });
 br.url.addEventListener("focus", () => br.url.select());
-$("#toggle-browser").addEventListener("click", () => setBrowser(br.panel.hidden));
-$("#br-close").addEventListener("click", () => setBrowser(false));
 $("#br-back").addEventListener("click", () => br.opened && invoke("browser_nav", { action: "back", tab: br.tab }));
 $("#br-fwd").addEventListener("click", () => br.opened && invoke("browser_nav", { action: "forward", tab: br.tab }));
 $("#br-reload").addEventListener("click", () => br.opened && invoke("browser_nav", { action: "reload", tab: br.tab }));
@@ -3742,13 +3744,121 @@ window.addEventListener("resize", syncBrowserBounds);
 // keep dialogs and menus visible: the browser is a native view drawn above the page, so hide it meanwhile
 new MutationObserver(syncBrowserBounds).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
 new MutationObserver(syncBrowserBounds).observe(ui.menu, { attributes: true, attributeFilter: ["hidden", "style"] });
-$("#browser-resize").addEventListener("mousedown", (e) => {
+// ---------------------------------------------------------------- the right panel
+// One panel with a tab for each thing you opened: changes, terminal, browser, canvas. + opens another.
+const PANES = {
+  changes: { label: "Changes", icon: "diff", el: $("#changes-pane"), code: true, hint: "What changed in this chat's folder", open: () => { showPane("changes"); renderChanges(); } },
+  terminal: { label: "Terminal", icon: "terminal", el: term.el, code: true, key: "Ctrl+`", hint: "Run commands yourself", open: () => setTerminal(true) },
+  browser: { label: "Browser", icon: "globe", el: br.panel, key: "Ctrl+Shift+B", hint: "Look something up, or see your site", open: () => setBrowser(true) },
+  canvas: { label: "Canvas", icon: "pencil", el: cv.panel, hint: "Documents and code from this chat", open: () => openCanvas("") },
+};
+const pn = { el: $("#panel"), open: [], cur: null, shown: false, wide: false };
+const panesHere = () => Object.entries(PANES).filter(([, p]) => !p.code || state.page === "code");   // Orbem Chat has no folder
+function showPane(id) {
+  if (!pn.open.includes(id)) pn.open.push(id);
+  pn.cur = id; pn.shown = true;
+  renderPanel();
+}
+function closePane(id) {
+  const i = pn.open.indexOf(id);
+  if (i < 0) return;
+  pn.open.splice(i, 1);
+  if (id === "canvas") cv.cur = null;
+  if (pn.cur === id) pn.cur = pn.open[Math.max(0, i - 1)] || null;
+  if (!pn.open.length) pn.shown = false;
+  renderPanel();
+}
+function setPanel(shown) { pn.shown = shown; renderPanel(); if (shown && pn.cur === "changes") renderChanges(); }
+function renderPanel() {
+  const was = !pn.el.hidden;
+  if (!pn.shown) pn.wide = false;
+  pn.el.hidden = !pn.shown;
+  for (const [id, p] of Object.entries(PANES)) p.el.hidden = !(pn.shown && pn.cur === id);
+  $("#pn-tabs").innerHTML = pn.open.map((id) => { const p = PANES[id], name = (id === "canvas" && cv.cur && cv.cur.title) || p.label;
+    return `<div class="pn-tab${id === pn.cur ? " on" : ""}" data-pane="${id}" title="${esc(name)}"><button role="tab" aria-selected="${id === pn.cur}">${icon(p.icon)}<span>${esc(name)}</span></button><button class="x" data-paneclose="${id}" aria-label="Close ${esc(name)}">${icon("x")}</button></div>`; }).join("");
+  const start = $("#pn-start");
+  start.hidden = !!pn.cur;
+  if (!pn.cur) start.innerHTML = panesHere().map(([id, p]) => `<button data-paneopen="${id}">${icon(p.icon)}<span><b>${p.label}</b><small>${p.hint}</small></span>${p.key ? `<kbd>${p.key}</kbd>` : ""}</button>`).join("");
+  $("#main").classList.toggle("pn-wide", pn.wide);
+  $("#pn-wide").title = pn.wide ? "Back beside the chat" : "Expand over the chat";
+  $("#toggle-panel").classList.toggle("on", pn.shown);
+  if (was !== pn.shown) makeRoom(pn.shown);
+  syncBrowserBounds();
+}
+pn.el.addEventListener("click", (e) => {
+  const x = e.target.closest("[data-paneclose]"), tab = e.target.closest("[data-pane]"), go = e.target.closest("[data-paneopen]");
+  if (x) return closePane(x.dataset.paneclose);
+  if (tab) { showPane(tab.dataset.pane); if (tab.dataset.pane === "changes") renderChanges(); return; }
+  if (go) PANES[go.dataset.paneopen].open();
+});
+pn.el.addEventListener("auxclick", (e) => { const t = e.target.closest("[data-pane]"); if (t && e.button === 1) closePane(t.dataset.pane); });
+$("#pn-add").addEventListener("click", (e) => showMenu(e.currentTarget, panesHere().map(([id, p]) => ({ icon: p.icon, label: p.label, desc: p.key || "", checked: pn.open.includes(id), act: p.open }))));
+$("#pn-wide").addEventListener("click", () => { pn.wide = !pn.wide; renderPanel(); });
+$("#pn-close").addEventListener("click", () => setPanel(false));
+$("#toggle-panel").addEventListener("click", () => setPanel(!pn.shown));
+pn.el.style.width = localStorage.getItem("panelWidth") || "";
+$("#pn-resize").addEventListener("mousedown", (e) => {
   e.preventDefault();
-  const startX = e.clientX, startW = br.panel.offsetWidth;
-  const move = (ev) => { br.panel.style.width = Math.max(320, Math.min(window.innerWidth - 480, startW + (startX - ev.clientX))) + "px"; };
-  const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); syncBrowserBounds(); };
+  const startX = e.clientX, startW = pn.el.offsetWidth, most = $("#work").offsetWidth - 330;   // the chat keeps its room
+  const move = (ev) => { pn.el.style.width = Math.max(320, Math.min(most, startW + (startX - ev.clientX))) + "px"; };
+  const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); localStorage.setItem("panelWidth", pn.el.style.width); syncBrowserBounds(); };
   window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
 });
+
+// ---- changes: what is different in this chat's folder (read only, from git)
+const ch = { scope: "working", run: 0, timer: 0, folder: "", shut: new Set() };
+/// A unified diff as [{ path, add, del, note, lines: [[kind, number, text]] }]. New files come without a git header.
+function parseDiff(text) {
+  const files = [], rows = text.split("\n");
+  let f = null, head = false, a = 0, b = 0;
+  const start = (path) => { f = { path, add: 0, del: 0, note: "", lines: [] }; files.push(f); };
+  for (let i = 0; i < rows.length; i++) {
+    const l = rows[i];
+    if (l.startsWith("diff --git ")) { start((/ b\/(.+)$/.exec(l) || [, "?"])[1]); head = true; continue; }
+    if (l === "--- /dev/null" && /^\+\+\+ b\/.+ \(new file\)$/.test(rows[i + 1] || "")) { start(rows[++i].slice(6, -11)); f.note = "new"; head = false; b = 1; continue; }
+    if (!f) continue;
+    if (head && !l.startsWith("@@")) {
+      if (l.startsWith("new file")) f.note = "new"; else if (l.startsWith("deleted file")) f.note = "deleted";
+      else if (l.startsWith("rename from ")) f.note = "renamed"; else if (l.startsWith("Binary files")) f.note = "binary";
+      continue;
+    }
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(l);
+    if (h) { head = false; a = +h[1]; b = +h[2]; if (f.lines.length || h[3]) f.lines.push(["gap", "", h[3]]); continue; }
+    if (l[0] === "+") { f.add++; f.lines.push(["add", b++, l.slice(1)]); }
+    else if (l[0] === "-") { f.del++; f.lines.push(["del", a++, l.slice(1)]); }
+    else if (l[0] === " ") { a++; f.lines.push(["", b++, l.slice(1)]); }
+    else if (l.startsWith("[diff truncated")) f.lines.push(["gap", "", "The rest is too long to show"]);
+  }
+  return files;
+}
+function changesSoon() { clearTimeout(ch.timer); ch.timer = setTimeout(() => { if (!PANES.changes.el.hidden) renderChanges(); }, 500); }
+async function renderChanges() {
+  const run = ++ch.run, box = $("#ch-body"), say = (h, p) => { $("#ch-info").innerHTML = ""; $("#ch-review").hidden = true; box.innerHTML = `<div class="ch-none"><b>${esc(h)}</b><p>${esc(p)}</p></div>`; };
+  const at = await invoke("project_check", { ...chatRef(), command: null }).then((r) => r.folder, () => "");
+  const st = at ? await invoke("git_status", { folder: at }) : null;
+  const diff = st && st.is_repo ? await invoke("git_diff", { folder: at, scope: ch.scope }).catch(() => "") : "";
+  if (run !== ch.run) return;   // a newer look is on its way
+  $("#ch-scope").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === ch.scope));
+  if (!at) return say("No folder yet", "Pick a project with a folder, or send the first message. Then your changes show up here.");
+  if (!st.is_repo) return say("Not tracked by git", "Changes are shown for folders that use git. Orbem can set that up: ask it to run git init.");
+  if (ch.folder !== st.root) { ch.folder = st.root; ch.shut.clear(); }
+  const files = parseDiff(diff);
+  // files git knows about but the diff leaves out (large or binary new ones)
+  if (ch.scope === "working") for (const f of st.files) { const p = f.path.split(" -> ").pop(); if (!files.some((x) => x.path === p)) files.push({ path: p, add: 0, del: 0, note: "not shown", lines: [] }); }
+  if (!files.length) { say("No changes", ch.scope === "working" ? "Everything in this folder is committed." : "The last commit changed no files."); $("#ch-info").innerHTML = `<span>${esc(st.branch || "no branch")}</span>`; return; }
+  const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0), many = add + del > 1500;
+  $("#ch-info").innerHTML = `<span title="Branch">${esc(st.branch || "no branch")}</span><span>${files.length} file${files.length === 1 ? "" : "s"}</span><b class="add">+${add}</b><b class="del">−${del}</b>`;
+  $("#ch-review").hidden = false;
+  const top = box.scrollTop;
+  box.innerHTML = files.map((f) => { const cut = f.path.lastIndexOf("/") + 1, most = 1200;
+    return `<details class="ch-file" data-path="${esc(f.path)}"${ch.shut.has(f.path) !== many ? "" : " open"}><summary title="${esc(f.path)}">${icon("chev")}<span class="p"><bdi><i>${esc(f.path.slice(0, cut))}</i>${esc(f.path.slice(cut))}</bdi></span>${f.note ? `<small>${f.note}</small>` : ""}${f.add ? `<b class="add">+${f.add}</b>` : ""}${f.del ? `<b class="del">−${f.del}</b>` : ""}</summary>
+      ${f.lines.length ? `<div class="ch-code"><div>${f.lines.slice(0, most).map(([k, n, t]) => `<div class="${k}"><i>${n}</i><code>${esc(t) || " "}</code></div>`).join("")}${f.lines.length > most ? `<div class="gap"><i></i><code>${f.lines.length - most} more lines</code></div>` : ""}</div></div>` : ""}</details>`; }).join("");
+  box.scrollTop = top;
+}
+$("#ch-body").addEventListener("click", (e) => { const s = e.target.closest("summary"); if (!s) return; const p = s.parentElement.dataset.path; if (ch.shut.has(p)) ch.shut.delete(p); else ch.shut.add(p); });
+$("#ch-scope").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b) { ch.scope = b.dataset.v; ch.shut.clear(); renderChanges(); } });
+$("#ch-refresh").addEventListener("click", renderChanges);
+$("#ch-review").addEventListener("click", () => { review.folder = ch.folder; review.scope = ch.scope; showView("review"); });
 
 // ---------------------------------------------------------------- keyboard
 document.addEventListener("keydown", (e) => {
@@ -3756,6 +3866,7 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && k === "n") { e.preventDefault(); newChat(null); }
   else if (e.ctrlKey && k === "k") { e.preventDefault(); searchDlg.open ? searchDlg.close() : openSearch(); }
   else if (e.ctrlKey && e.shiftKey && k === "b") { e.preventDefault(); setBrowser(br.panel.hidden); }
+  else if (e.ctrlKey && e.altKey && k === "b") { e.preventDefault(); setPanel(!pn.shown); }
   else if (e.ctrlKey && k === "b") { e.preventDefault(); setSidebar(!sidebarHidden()); }
   else if (e.ctrlKey && e.key === "`") { e.preventDefault(); setTerminal(term.el.hidden); }
   else if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); goHist(-1); }
@@ -3866,6 +3977,8 @@ const MENUS = {
     const s = state.settings;
     return [
       { icon: "panel", label: "Chat list", desc: "Ctrl+B", checked: !sidebarHidden(), act: () => setSidebar(!sidebarHidden()) },
+      { icon: "panelRight", label: "Side panel", desc: "Ctrl+Alt+B", checked: pn.shown, act: () => setPanel(!pn.shown) },
+      { icon: "diff", label: "Changes", checked: !PANES.changes.el.hidden, disabled: state.page !== "code", act: PANES.changes.open },
       { icon: "terminal", label: "Terminal", desc: "Ctrl+`", checked: !term.el.hidden, act: () => setTerminal(term.el.hidden) },
       { icon: "globe", label: "Browser", desc: "Ctrl+Shift+B", checked: !br.panel.hidden, act: () => setBrowser(br.panel.hidden) },
       "sep", { header: "Theme" },
@@ -4009,6 +4122,7 @@ async function init() {
     }
     updateProgress(s);
     renderStream(true);
+    if (c.status === "done" && /^(write_file|edit_file|run_command)$/.test(c.name)) changesSoon();
     if (c.status === "waiting") { notifyDone(false); invoke("request_attention").catch(() => {}); }
     if (c.status === "done" && c.name === "write_file" && /\.html?$/i.test(c.args?.path || "")) previewAgentFile(s.convId, c.args.path);
   });

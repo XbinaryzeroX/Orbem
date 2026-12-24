@@ -882,7 +882,7 @@ body::before { display: none; }
 .model-loading .ars, .msg .body .ars { --ars-base: .4; --ars-wave: 1; }
 
 /* ---- Orbem Chat / Orbem Code pages ---- */
-body[data-page=chat]:not([data-pc=on]) #perm-btn, body[data-page=chat] #project-btn, body[data-page=chat] #toggle-term { display: none !important; }
+body[data-page=chat]:not([data-pc=on]) #perm-btn, body[data-page=chat] #project-btn { display: none !important; }
 .proj-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; margin-top: 4px; border-radius: 9px; font-size: 13.5px; color: var(--text); cursor: pointer; text-align: left; }
 .proj-row:hover, .proj-row.sel { background: var(--hover); }
 .proj-row svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
@@ -1285,3 +1285,149 @@ html[data-platform=linux][data-theme=light] :is(.popover, .menu, .menu-tip, dial
 
 .body .codeblock code { background: none; padding: 0; }
 input[type=range] { accent-color: var(--text); }
+
+/* =====================================================================
+   v10: one labeled sidebar instead of an icon strip next to a chat list.
+   Top to bottom: name and search, new chat, places, your chats, you.
+   Hidden (Ctrl+B), it stays as a narrow strip with the same icons.
+   ===================================================================== */
+#side { width: clamp(212px, 22vw, 268px); flex: none; min-height: 0; display: flex; flex-direction: column; padding: 8px; border: 1px solid var(--edge-cold); border-radius: var(--radius);
+  background: linear-gradient(160deg, rgba(255,255,255,.04), transparent 38%) padding-box, linear-gradient(var(--glass), var(--glass)) padding-box;
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(120%); backdrop-filter: blur(var(--blur)) saturate(120%); }
+#side #rail, #side #sidebar { width: auto; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+#side .side-head { padding: 0 0 6px; }
+#side .new-chat, #side .rail-btn { display: flex; align-items: center; justify-content: flex-start; gap: 11px; width: 100%; height: 34px; margin: 0; padding: 0 9px; border-radius: 9px;
+  font-size: 14px; text-align: left; white-space: nowrap; color: var(--text); }
+#side .new-chat { font-weight: 600; margin-bottom: 2px; }
+#side .new-chat i { width: 22px; height: 22px; margin: 0 -2px; display: grid; place-items: center; border-radius: 50%; corner-shape: round; background: var(--text); color: var(--on-mono); }
+#side .new-chat i svg { width: 14px; height: 14px; stroke-width: 2.4; }
+#side #rail { display: block; }
+#side .rail-btn svg { width: 18px; height: 18px; color: var(--muted); }
+#side .new-chat:hover, #side .rail-btn:hover { background: var(--hover); }
+#side .rail-btn.active { background: var(--aurora-soft); box-shadow: none; }
+#side .rail-btn.active svg { color: var(--text); }
+/* your chats: only this part scrolls */
+#side #sidebar { position: relative; flex: 1; min-height: 0; margin: 8px -8px 0 0; }
+#side .side-lists { padding: 0 8px 8px 0; }
+#side .sec-title { padding: 9px 9px 4px; }
+#side :is(.conv, .proj-row) { height: 32px; margin-top: 0; padding-block: 0; padding-left: 9px; font-size: 13.5px; }
+#side .proj-chats .conv { padding-left: 33px; }
+#side .other-page { width: 100%; margin: 10px 0 4px; }
+#side-filter { position: absolute; top: 3px; right: 11px; z-index: 1; width: 26px; height: 26px; opacity: 0; transition: opacity .15s; }
+#sidebar:hover #side-filter, #side-filter:focus-visible { opacity: 1; }
+#side-filter svg { width: 15px; height: 15px; }
+/* you */
+.side-foot { display: flex; align-items: center; gap: 4px; margin: 0 -8px; padding: 8px 8px 0; border-top: 1px solid var(--line); }
+#profile-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 9px; text-align: left; }
+#profile-btn:hover, #usage-btn:hover { background: var(--hover); }
+#profile-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 550; }
+#usage-btn { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px; }
+.usage-pop { left: 14px; bottom: 68px; }
+/* hidden: the same entries as icons */
+#side:has(#sidebar.hidden-panel) { width: 54px; }
+#side:has(#sidebar.hidden-panel) :is(.brand-btn, .side-head .fill, .new-chat span, .rail-btn > span, #profile-name) { display: none; }
+#side:has(#sidebar.hidden-panel) .side-foot { flex-direction: column-reverse; margin-top: auto; }
+#side:has(#sidebar.hidden-panel) #profile-btn { flex: none; padding: 3px; }
+/* very short windows: the places become one row of icons, so the chats keep their room */
+@media (max-height: 620px) {
+  #shell:has(#sidebar:not(.hidden-panel)) #rail { display: flex; flex-direction: row; gap: 0; }
+  #shell:has(#sidebar:not(.hidden-panel)) #rail .rail-btn { flex: 1; width: auto; padding: 0; justify-content: center; }
+  #shell:has(#sidebar:not(.hidden-panel)) #rail .rail-btn > span { display: none; }
+}
+
+/* =====================================================================
+   v11: the right panel. Same frame and height as the left sidebar, with a
+   tab for each thing you open in it (changes, terminal, browser, canvas).
+   ===================================================================== */
+#panel { width: 46%; min-width: 320px; margin-left: 6px; container-type: inline-size; }
+#panel[hidden], .pane[hidden] { display: none !important; }
+.pn-wide #center { display: none; }
+.pn-wide #panel { flex: 1; width: auto !important; margin-left: 0; }
+.pn-wide #pn-resize { display: none; }
+.pn-head { flex: none; display: flex; align-items: center; gap: 2px; min-height: 48px; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+.pn-head > .icon-btn { width: 30px; height: 30px; }
+.pn-head > .icon-btn svg { width: 16px; height: 16px; }
+.pn-tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.pn-tab { position: relative; flex: 0 1 auto; min-width: 40px; display: flex; align-items: center; height: 32px; border-radius: 9px; color: var(--muted); font-size: 13.5px; }
+.pn-tab:hover { background: var(--hover); }
+.pn-tab.on { background: var(--aurora-soft); color: var(--text); }
+.pn-tab > button:first-child { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 4px 0 9px; }
+.pn-tab span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 170px; }
+.pn-tab svg { width: 15px; height: 15px; }
+.pn-tab .x { flex: none; width: 20px; height: 20px; margin-right: 5px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); opacity: 0; }
+.pn-tab .x svg { width: 12px; height: 12px; }
+.pn-tab:hover .x, .pn-tab.on .x, .pn-tab .x:focus-visible { opacity: 1; }
+.pn-tab .x:hover { background: var(--hover); color: var(--text); }
+.pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.browser-resize { left: 0; width: 6px; z-index: 2; }
+.browser-resize:hover { background: var(--line); }
+.crumb { flex: none; white-space: nowrap; }
+/* nothing open yet */
+#pn-start { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; justify-content: center; gap: 4px; width: min(360px, 100% - 24px); margin: 0 auto; }
+#pn-start[hidden] { display: none; }
+#pn-start button { display: flex; align-items: center; gap: 13px; padding: 10px 12px; border-radius: 11px; text-align: left; }
+#pn-start button:hover { background: var(--hover); }
+#pn-start svg { color: var(--muted); }
+#pn-start span { flex: 1; min-width: 0; } #pn-start b { display: block; font-weight: 600; } #pn-start small { color: var(--muted); font-size: 12.5px; }
+/* browser */
+#browser-panel .br-tabs { padding: 6px 8px 0; }
+#browser-panel .br-tabs:not(:has(.br-tab + .br-tab)) { display: none; }   /* one page needs no row of its own */
+.br-tab, .br-tab.on { height: 30px; border: 0; border-radius: 8px; }
+.br-tab.on { background: var(--surface); }
+#browser-panel .browser-bar { padding: 7px 8px; }
+#panel .br-url { height: 32px; margin: 0 2px; border-radius: 9px; }
+@container (max-width: 430px) {
+  #br-add { width: 30px; padding: 0; font-size: 0; gap: 0; }
+  #br-add::before { content: "+"; font-size: 18px; font-weight: 400; }
+}
+/* canvas */
+.canvas-bar { border-bottom: 0; gap: 2px; padding: 8px 8px 0 16px; }
+.canvas-bar .cv-title { flex: 0 1 auto; min-width: 40px; max-width: none; font-size: 17px; font-weight: 650; }
+.canvas-bar .cv-ver { margin: 0 2px 0 8px; }
+.canvas-bar #cv-edit { margin-right: 4px; }
+.canvas-bar:has(#cv-prev:disabled):has(#cv-next:disabled) :is(#cv-ver, #cv-prev, #cv-next) { display: none; }   /* one version: nothing to step through */
+.cv-body, .cv-text { padding: 10px 16px 24px; }
+/* terminal */
+#panel .terminal { height: auto; margin: 0; border: 0; border-radius: 0; background: var(--code-bg); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+#panel .term-head { padding: 7px 8px; }
+@container (max-width: 520px) { #panel .term-head { flex-wrap: wrap; } }
+/* changes */
+.ch-head { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
+#ch-info { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+#ch-info span:first-child { overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 550; }
+.ch-head .seg { padding: 2px; } .ch-head .seg button { padding: 3px 9px; font-size: 12.5px; }
+.ch-head .icon-btn { width: 30px; height: 30px; }
+#changes-pane { --add: #6cc08b; --del: #ef8a80; --add-bg: rgba(74,170,110,.14); --del-bg: rgba(225,90,80,.14); }
+[data-theme=light] #changes-pane { --add: #1c7a43; --del: #b5352b; --add-bg: rgba(40,150,80,.13); --del-bg: rgba(215,60,50,.11); }
+#changes-pane b.add { color: var(--add); } #changes-pane b.del { color: var(--del); }
+#changes-pane b { font: 600 12px var(--mono); }
+#ch-body { flex: 1; min-height: 0; overflow: auto; }
+.ch-file { border-bottom: 1px solid var(--line); }
+.ch-file summary { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 9px; cursor: pointer; list-style: none; font-size: 13px; background: #171717; }
+[data-theme=light] .ch-file summary { background: #f6f6f6; }
+.ch-file summary::-webkit-details-marker { display: none; }
+.ch-file summary svg { width: 14px; height: 14px; color: var(--faint); transform: rotate(-90deg); transition: transform .2s; }
+.ch-file[open] summary svg { transform: none; }
+.ch-file .p { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; font-weight: 550; }
+.ch-file .p i { font-style: normal; font-weight: 400; color: var(--muted); }
+.ch-file small { color: var(--faint); }
+.ch-code { overflow-x: auto; padding-bottom: 6px; font: 12px/1.6 var(--mono); }
+.ch-code > div { width: max-content; min-width: 100%; }
+.ch-code > div > div { display: flex; }
+.ch-code i { flex: none; width: 44px; padding-right: 10px; text-align: right; font-style: normal; color: var(--faint); user-select: none; }
+.ch-code code { padding-right: 14px; white-space: pre; font: inherit; }
+.ch-code .add { background: var(--add-bg); } .ch-code .del { background: var(--del-bg); }
+.ch-code .add i { color: var(--add); } .ch-code .del i { color: var(--del); }
+.ch-code .gap { color: var(--faint); background: var(--surface2); margin: 4px 0; }
+.ch-none { padding: 64px 28px; text-align: center; color: var(--muted); } #changes-pane .ch-none b { font: 600 15px var(--sans); color: var(--text); } .ch-none p { margin: 6px auto 0; max-width: 300px; font-size: 13.5px; }
+.ch-foot { flex: none; padding: 8px; border-top: 1px solid var(--line); } .ch-foot:has(#ch-review[hidden]) { display: none; }
+#ch-review { width: 100%; }
+#panel .term-tabs:not(:has(.term-tab + .term-tab)) { display: none; }   /* the panel's own tab already says Terminal */
+/* a slim panel: only the open tab keeps its name */
+@container (max-width: 430px) {
+  .pn-tab:not(.on) :is(span, .x) { display: none; }
+  .pn-tab:not(.on) > button:first-child { padding: 0 9px; }
+  .pn-tab span { max-width: 110px; }
+  #ch-info { flex: 1 0 100%; min-height: 24px; }
+  .ch-head { justify-content: space-between; }
+}

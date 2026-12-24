@@ -130,13 +130,15 @@ fails with a clear message.
   - Chat-list toggle and **back/forward** through chats and pages (also Alt+←/→ and the mouse's side buttons).
   - Working **File / Edit / View / Help** menus. Moving across them while one is open switches menus.
   - A **Chat | Build** switch: Build opens the terminal and the browser around the conversation.
-  - Model status, terminal and browser buttons, and minimize, maximize/restore and close. Drag the strip to move
+  - Model status, a side panel button (Ctrl+Alt+B), and minimize, maximize/restore and close. Drag the strip to move
     the window; double-click it to maximize.
-- **Icon rail** (left): Home, Projects, Code Review, Plugins, More, Assistants. At the bottom, a ring showing how
-  full this chat's context window is (click it for usage) and your avatar (profile and settings).
-- **Chat list:** an "aicoder ▾" header (model and effort menu), a filter (all, in a project, with an assistant,
-  plain chats), search and New chat, then Pinned and Recents.
-- **Customize** (rail): a **Plugins** tab with all 316 Claude Code marketplace plugins by category.
+- **Sidebar** (left): New chat, Projects, Assistants, Companions, Plugins & skills, Code review and More, then your
+  pinned and recent chats. Point at the chats to filter them. At the bottom, your profile and a ring showing how full
+  this chat's context window is (click it for usage). Ctrl+B shrinks it to icons.
+- **Side panel** (right): a tab for each thing you open. **+** opens another; it can cover the chat or hide.
+  - **Changes:** the git diff of the chat's folder (uncommitted, or the last commit), updated while Orbem edits files.
+  - **Terminal**, **Browser** and **Canvas**. Orbem Chat has no folder, so it only offers the last two.
+- **Plugins & skills:** a **Plugins** tab with all 316 Claude Code marketplace plugins by category.
   - The ones already on this PC install with **+**. The others say "Get in Claude Code".
   - It has search, Public and Personal views, an Installed list and a details view.
   - A **Skills** tab lets you create your own skills. They're saved as `SKILL.md` and can be used as
@@ -178,11 +180,11 @@ fails with a clear message.
 - **Messages:** Copy, Edit and resend (↑ in an empty box edits your last message), 👍/👎 (saved for future
   preference training), Read aloud (Windows voices), Regenerate and stats. Files (code, text, .md) can be
   attached or dragged in.
-- **Terminal** (Ctrl+`): a PowerShell panel. The working folder persists (`cd` works), output streams, and you
+- **Terminal** (Ctrl+`): PowerShell in the side panel. The working folder persists (`cd` works), output streams, and you
   can **Stop**, Clear and **Add output to chat**.
   - Shell code blocks in replies get **▶ Run in terminal**. One-liners are put in the prompt for you to press
     Enter; scripts ask for confirmation first. The model never runs anything by itself.
-- **Browser** (Ctrl+Shift+B): a real web view inside the window, with back, forward, reload, address and search
+- **Browser** (Ctrl+Shift+B): a real web view in the side panel, with back, forward, reload, address and search
   (DuckDuckGo), and **Add to chat**, which attaches the page's text, fetched without your cookies.
   - It has no app permissions: a page calling the app's commands gets "not allowed by ACL" (tested with
     `terminal_run`).
