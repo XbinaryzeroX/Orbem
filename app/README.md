@@ -89,6 +89,9 @@ fails with a clear message.
     exact command. Commands that Auto mode blocks can never be added. Review them in Settings → Permissions & checks.
   - **Checks:** `/check npm test` runs that command after the model changes files in the folder. A failure goes back to the
     model, up to three times. `/check off` removes it.
+  - **Finished work:** Orbem Code remembers what it did in each folder. New chats there start with that list, and an edit
+    that would put back code an earlier fix replaced is held back once, with the reason for the fix. See, forget or switch
+    it off in Settings → Finished work.
   - **Background commands:** servers and watchers keep running while the model works. Stop them on their card; they also end
     when Orbem closes.
   - **Files:** find by pattern, search with regular expressions, rename in one edit. An edit whose only difference is spacing

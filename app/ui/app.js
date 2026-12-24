@@ -488,6 +488,7 @@ function convMenu(anchor, c) {
     { icon: "pencil", label: "Rename", act: () => renameConv(c) },
     { icon: "folder", label: "Move to project", act: () => moveMenu(anchor, c) },
     { icon: "export", label: "Export as Markdown", act: () => exportConv(c) },
+    ...(c.mode === "code" ? [{ icon: "check", label: "Finished work…", act: () => openSettings("worklog") }] : []),
     { icon: "archive", label: c.archived ? "Unarchive" : "Archive", act: () => archiveConv(c, !c.archived) },
     "sep",
     { icon: "trash", label: "Delete", danger: true, act: () => deleteConv(c) },
@@ -2384,7 +2385,7 @@ const SECTIONS = [
   { grp: "Data & Privacy" }, { id: "import", label: "Import", icon: "export" }, { id: "archived", label: "Archived chats", icon: "archive" },
   { id: "storage", label: "Device storage", icon: "folder" }, { id: "data", label: "Data controls", icon: "database" }, { id: "usage", label: "Usage", icon: "chart" },
   { grp: "Integrations" }, { id: "plugins", label: "Plugins", icon: "plug" }, { id: "connectors", label: "Connectors", icon: "plug" }, { id: "browser", label: "Browser", icon: "globe" },
-  { grp: "Coding" }, { id: "terminal", label: "Terminal", icon: "terminal" }, { id: "git", label: "Git & Code Review", icon: "code" },
+  { grp: "Coding" }, { id: "worklog", label: "Finished work", icon: "check" }, { id: "terminal", label: "Terminal", icon: "terminal" }, { id: "git", label: "Git & Code Review", icon: "code" },
   { id: "websites", label: "Websites & projects", icon: "globe" },
   { grp: "" }, { id: "about", label: "About", icon: "info" },
 ];
@@ -2454,6 +2455,14 @@ async function renderSettingsSection() {
       srow("Python executable", "The project's .venv", `<input class="input" data-path="python_path" value="${esc(s.python_path)}">`, true) +
       srow("GPU memory share", "0.3–0.98. Prevents Windows from silently spilling GPU memory into system RAM.", `<input class="input" style="width:110px" type="number" min="0.3" max="0.98" step="any" data-num="max_vram_fraction" value="${s.max_vram_fraction}">`) +
       `<div class="row" style="justify-content:flex-end;margin-top:14px"><span class="saved" id="model-saved"></span><button class="ghost" id="model-reload">${icon("regen")} Reload model</button><button class="primary" id="model-save">Save</button></div>`;
+  } else if (sec === "worklog") {
+    const logs = await invoke("work_logs").catch(() => []);
+    html = head("Finished work", "What Orbem Code already did in each folder. New chats there start with this list, so the model doesn't do it again.") +
+      srow("Remember finished work", "Also stops the model before it puts back code that an earlier fix replaced. It can go on after it has seen what the fix was for.", sw("work_log", s.work_log !== false)) +
+      (logs.length ? logs.map((l) => `<div class="wl-head"><h3>${esc(fileName(l.folder) || l.folder)}</h3><button class="ghost sm danger" data-forget-all="${esc(l.folder)}">Forget all</button></div><p class="muted wl-path">${esc(l.folder)}</p>` +
+        l.entries.map((e) => srow(esc(e.asked || "Work without a message"), [fmtDate(e.at), e.undone ? "You took this back" : esc(e.did), esc(e.files.join(", ")), e.checked == null ? "" : e.checked ? "Check passed" : "Check failed"].filter(Boolean).join("<br>"),
+          `<button class="ghost sm" data-forget="${esc(e.id)}" data-folder="${esc(l.folder)}">Forget</button>`)).join("")).join("")
+        : srow("Nothing yet", "Work appears here after Orbem Code changes files. Deleting a chat also removes its work from this list.", ""));
   } else if (sec === "hardware") {
     html = hardwarePage(head);
   } else if (sec === "models") {
@@ -2921,6 +2930,11 @@ settingsBody.addEventListener("click", async (e) => {
     const key = t.dataset.switch;
     if (sec === "model") { t.classList.toggle("on"); return; }          // model section saves with the Save button
     await saveSettings({ [key]: !t.classList.contains("on") }).catch(() => {});
+    return renderSettingsSection();
+  }
+  if (t.dataset.forget || t.dataset.forgetAll) {
+    if (t.dataset.forgetAll && !(await confirmDialog("Forget this folder's work?", "New chats won't know what was already done there. Your files and chats don't change.", "Forget all"))) return;
+    await act(invoke("forget_work", { folder: t.dataset.folder || t.dataset.forgetAll, id: t.dataset.forget || null }));
     return renderSettingsSection();
   }
   if (t.closest("[data-limits]")) { limitsFor = t.dataset.v; return renderSettingsSection(); }

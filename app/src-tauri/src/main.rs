@@ -30,6 +30,7 @@ mod site;
 mod terminal;
 mod turn;
 mod update;
+mod worklog;
 mod worktools;
 
 use db::{Assistant, Conversation, Db, Message, Project, SearchHit};
@@ -148,7 +149,8 @@ fn delete_conversation(state: State<'_, AppState>, id: String) -> R<()> {
     if state.engine.active_conversation().as_deref() == Some(id.as_str()) {
         state.engine.cancel()?;
     }
-    state.db.lock().unwrap().delete_conversation(&id)
+    state.db.lock().unwrap().delete_conversation(&id)?;
+    worklog::forget_chat(&worklog_dir(&state), Some(&id))
 }
 
 #[tauri::command]
@@ -392,6 +394,10 @@ fn undo_checkpoint(state: State<'_, AppState>, gen_id: String, message_id: i64) 
         return Err("wait for the current reply to finish first".into());
     }
     let done = agent::restore_checkpoint(&checkpoint_dir(&state, &gen_id)?)?;
+    // the files are back: trouble with the log must not hide that
+    if let Err(e) = worklog::undone(&worklog_dir(&state), &gen_id) {
+        state.engine.log_line(&format!("[orbem] {e}"));
+    }
     let db = state.db.lock().unwrap();
     if let Some(m) = db.get_message(message_id)? {
         let mut meta = m.meta.clone();
@@ -491,7 +497,8 @@ async fn compact_chat(app: &AppHandle, conversation_id: String, focus: Option<St
     // processed history is reused instead of re-read
     let tools_on = conversation_mode(&state.engine, &conversation_id) == "code";
     let (dir, roots) = agent_folder(&state.engine, &conversation_id);
-    let actx = agent::Ctx { dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on, checkpoint: None, research: false, memory: s.memory,
+    let book = (tools_on && s.work_log).then(|| worklog::Book::new(worklog_dir(&state), dir.clone(), &conversation_id, ""));
+    let actx = agent::Ctx { book, dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on, checkpoint: None, research: false, memory: s.memory,
         docs: conversation_documents(&state.engine, &conversation_id), pc: pc_control(&s), web: s.web_search };
     let kind = if tools_on { agent::Tools::Code } else if s.web_search || s.pc_control { agent::Tools::Chat } else { agent::Tools::None };
     let tools = agent::prepare(&actx, &mut msgs, kind);
@@ -1535,7 +1542,22 @@ fn delete_all_conversations(state: State<'_, AppState>) -> R<usize> {
     if state.engine.active_conversation().is_some() {
         state.engine.cancel()?;
     }
-    state.db.lock().unwrap().delete_all_conversations()
+    let n = state.db.lock().unwrap().delete_all_conversations()?;
+    worklog::forget_chat(&worklog_dir(&state), None)?;
+    Ok(n)
+}
+
+fn worklog_dir(state: &AppState) -> PathBuf {
+    state.settings_path.parent().unwrap().join("worklog")
+}
+/// What Orbem Code finished, by folder (Settings → Finished work).
+#[tauri::command]
+fn work_logs(state: State<'_, AppState>) -> Vec<worklog::Log> {
+    worklog::list(&worklog_dir(&state))
+}
+#[tauri::command]
+fn forget_work(state: State<'_, AppState>, folder: String, id: Option<String>) -> R<()> {
+    worklog::forget(&worklog_dir(&state), &folder, id.as_deref())
 }
 
 fn safe_file_name(s: &str) -> String {
@@ -2201,6 +2223,8 @@ fn main() {
             usage_stats,
             archive_all,
             delete_all_conversations,
+            work_logs,
+            forget_work,
             export_conversation,
             export_all,
             reveal_path,

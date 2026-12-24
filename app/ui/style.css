@@ -1201,3 +1201,89 @@ html[data-platform=linux][data-theme=light] :is(.popover, .menu, .menu-tip, dial
 .up-notes { margin: 0 0 14px; font-size: 13.5px; }
 .up-notes summary { cursor: pointer; color: var(--muted); }
 #titlebar .tb-seg button.on { box-shadow: none; }
+
+/* finished work */
+.wl-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 26px; }
+.wl-head h3 { margin: 0; overflow-wrap: anywhere; }
+.wl-path { margin: 2px 0 10px; font-size: 12px; overflow-wrap: anywhere; }
+
+/* =====================================================================
+   v9: one frame on the left, one column in the middle.
+   Messages, the message box, recent chats and notes all share --col, so
+   their edges line up on every screen and the box never changes width.
+   ===================================================================== */
+:root { --col: 760px; --gut: 24px; }
+:root, [data-theme=dark] { --faint: #858585; }
+/* the dark --base above also matches :root, so light needs its own after it (it was dark grey) */
+[data-theme=light] { --faint: #666; --base: rgba(250,250,250,calc(.5 + var(--tint) * .6)); }
+
+/* left: the icon rail and the chat list share one frame */
+#rail, #sidebar { box-shadow: none; }
+#sidebar { width: clamp(208px, 22vw, 268px); margin-left: -6px; border-left: 0; border-radius: 0 var(--radius) var(--radius) 0; }
+#shell:has(#sidebar:not(.hidden-panel)) #rail { border-radius: var(--radius) 0 0 var(--radius); }
+.brand-btn { white-space: nowrap; min-width: 0; }
+.conv { padding-right: 8px; }
+@media (max-width: 1000px) {
+  .brand-btn { font-size: 15px; padding-inline: 8px 4px; }
+  .side-head .icon-btn { width: 30px; }
+  .settings-body .inner, .cust-body .inner { padding-inline: 18px; }
+  .srow { flex-wrap: wrap; gap: 8px 24px; }
+  .srow .sr { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+  .srow .seg { flex-wrap: wrap; }
+}
+
+/* title bar: a long status shortens instead of covering the Chat | Code switch */
+#titlebar .status { flex: 0 1 auto; min-width: 0; }
+.tb-logo, .tb-btn, .win-ctl { flex: none; }
+@media (max-width: 860px) { .tb-menus { margin-left: 0; } .tb-menus button { padding-inline: 6px; } }
+
+/* the top bar only takes space when it has a chat title to show */
+#main:has(#conv-title:empty):has(#crumb[hidden]):has(#conv-menu[hidden]) #topbar { display: none; }
+.popover { top: 6px; }
+.settings-nav, .cust-nav { width: clamp(170px, 20vw, 250px); margin: 0; }
+.top-left { gap: 0; }
+.crumb { padding-right: 2px; }
+.crumb:not([hidden]) + .title-btn { padding-left: 6px; }
+
+/* middle column (the composer adds the 10px scrollbar gutter that #messages keeps free) */
+#messages { scrollbar-gutter: stable both-edges; }
+.msg, .inline-error { max-width: calc(var(--col) + 2 * var(--gut)); padding-inline: var(--gut); }
+#composer { padding: 6px calc(var(--gut) + 10px) 14px; }
+.composer-box, #view-chat:not(.home) .composer-box, .under, .starters, .recent-cards, .note, .model-loading,
+.compact-mark .cm-sum, .compact-mark .cm-sk { max-width: var(--col); }
+.recent-cards { margin-top: 22px; }
+.recent-cards .head { padding-inline: 2px; }
+
+/* message rhythm: your message's hover buttons sit inside the gap instead of adding to it */
+.msg { padding-block: 6px; }
+.msg.user { position: relative; padding-bottom: 32px; }
+.msg.user .msg-actions { position: absolute; right: var(--gut); bottom: 0; margin: 0; }
+.msg .body > :last-child { margin-bottom: 0; }
+.msg-actions .act:first-child { margin-left: -7px; }
+.act.undo-act { display: inline-flex; align-items: center; }
+
+/* message box: what Orbem may do on the left; model, effort, voice and send on the right; always one row */
+.composer-box { container-type: inline-size; padding: 14px 10px 10px 14px; }
+.composer-row { flex-wrap: nowrap; gap: 2px; }
+.composer-row .icon-btn, .composer-row .ctx-meter, .composer-row .model-btn { flex: none; }
+.composer-row #model-btn { flex: 0 1 auto; overflow: hidden; }
+.composer-row #enter-btn, .composer-row .send-btn { margin-left: 6px; }
+#plus-btn { margin-left: -4px; }
+@container (max-width: 640px) {
+  #ctx-meter { font-size: 0; gap: 0; }
+  #model-btn .dim { display: none; }
+}
+@container (max-width: 540px) {
+  #pc-btn span, #effort-btn .dim { display: none; }
+  .composer-row .model-btn { padding-inline: 7px; }
+}
+
+/* beside an open browser or canvas: two rows, permissions and context above, model and sending below */
+@container (max-width: 460px) {
+  .composer-row { flex-wrap: wrap; justify-content: flex-start; }
+  .composer-row .fill { flex: 1 1 0; min-width: 85px; }
+  .composer-row #model-btn { flex: 1 1 calc(100% - 172px); min-width: 0; }
+}
+
+.body .codeblock code { background: none; padding: 0; }
+input[type=range] { accent-color: var(--text); }

@@ -72,6 +72,8 @@ pub struct Settings {
     pub hw_kv_type: String,
     /// By model file name.
     pub limits_by_model: std::collections::BTreeMap<String, ModelLimits>,
+    /// Remember what Orbem Code finished in each folder (see worklog.rs).
+    pub work_log: bool,
     /// Look for a new Orbem version when the app starts.
     pub check_updates: bool,
     /// What the agent may do on its own (llama.cpp models): manual | accept_edits | plan | auto | bypass
@@ -196,6 +198,7 @@ impl Default for Settings {
             hw_kv_place: "gpu".into(),
             hw_kv_type: "q8_0".into(),
             limits_by_model: Default::default(),
+            work_log: true,
             check_updates: true,
             permission_mode: "manual".into(),
             ultracode: false,

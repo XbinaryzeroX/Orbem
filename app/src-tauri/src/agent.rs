@@ -49,6 +49,8 @@ pub struct Ctx {
     pub pc: Option<bool>,
     /// web search is on (Orbem Chat leaves the web tools out when it's off)
     pub web: bool,
+    /// the folder's finished work (Orbem Code, unless switched off in Settings)
+    pub book: Option<crate::worklog::Book>,
 }
 
 // ---- checkpoints: the original of every file a reply changes, so the reply can be undone ----
@@ -702,19 +704,20 @@ fn write(ctx: &Ctx, args: &Value) -> Result<String, String> {
     Ok(format!("{} {} ({} lines)", if existed { "Replaced" } else { "Created" }, p.display(), content.lines().count()))
 }
 
-fn edit(ctx: &Ctx, args: &Value) -> Result<String, String> {
+/// What edit_file would make of the file: its path, its text now, the new text (None: no change) and a note.
+fn edited(ctx: &Ctx, args: &Value) -> Result<(PathBuf, String, Option<String>, String), String> {
     let p = resolve(ctx, args["path"].as_str().unwrap_or(""))?;
     let old = args["old_text"].as_str().unwrap_or("");
     let new = args["new_text"].as_str().unwrap_or("");
     if old.is_empty() {
         return Err("old_text is empty".into());
     }
-    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let now = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     // models often send \n where the file has \r\n
-    let (text, crlf) = if text.contains("\r\n") { (text.replace("\r\n", "\n"), true) } else { (text, false) };
+    let (text, crlf) = if now.contains("\r\n") { (now.replace("\r\n", "\n"), true) } else { (now.clone(), false) };
     let (old, new) = (old.replace("\r\n", "\n"), new.replace("\r\n", "\n"));
     if old == new {
-        return Ok(format!("Unchanged {}", p.display()));
+        return Ok((p, now, None, String::new()));
     }
     let all = args["replace_all"].as_bool() == Some(true);
     let (mut out, note) = match text.matches(old.as_str()).count() {
@@ -729,9 +732,28 @@ fn edit(ctx: &Ctx, args: &Value) -> Result<String, String> {
     if crlf {
         out = out.replace('\n', "\r\n");
     }
+    Ok((p, now, Some(out), note))
+}
+fn edit(ctx: &Ctx, args: &Value) -> Result<String, String> {
+    let (p, _, out, note) = edited(ctx, args)?;
+    let Some(out) = out else { return Ok(format!("Unchanged {}", p.display())) };
     snapshot(ctx, &p)?;
     std::fs::write(&p, out).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(format!("Edited {}{note}", p.display()))
+}
+/// The change a file tool is about to make: path, old text (None: a new file), new text.
+/// None when it changes nothing or can't run anyway (the tool itself then says why).
+fn coming_change(ctx: &Ctx, name: &str, args: &Value) -> Option<(PathBuf, Option<String>, String)> {
+    match name {
+        "edit_file" => edited(ctx, args).ok().and_then(|(p, old, new, _)| new.map(|n| (p, Some(old), n))),
+        "write_file" => {
+            let p = resolve(ctx, args["path"].as_str().unwrap_or("")).ok()?;
+            let new = args["content"].as_str()?.to_string();
+            let old = if p.exists() { Some(String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned()) } else { None };
+            (old.as_ref() != Some(&new)).then_some((p, old, new))
+        }
+        _ => None,
+    }
 }
 
 /// A PowerShell process for one command (no window, UTF-8 output).
@@ -906,6 +928,9 @@ pub struct Run<'a> {
     pub no_think: bool,
     /// steps in a row that couldn't be used (a broken tool call, an empty answer)
     pub fails: u32,
+    /// what the user asked, and the newest text of the answer (for the finished-work log)
+    pub asked: String,
+    pub answer: String,
 }
 
 struct Step {
@@ -991,7 +1016,8 @@ impl Run<'_> {
                 return Ok(());
             }
         };
-        let prefix = format!("{}\n\n{}{summary}", base.trim_end(), compact::HEADER);
+        let done = self.ctx.book.as_ref().and_then(|b| b.so_far()).unwrap_or_default();
+        let prefix = format!("{}\n\n{}{summary}{done}", base.trim_end(), compact::HEADER);
         let mut next = vec![json!({"role":"system","content":prefix.trim_start()}), request.clone()];
         next.extend_from_slice(&msgs[last_batch..]);
         if estimate(&next) + 256 >= self.ctx_tokens { turn::mask(&mut next, 0); }
@@ -1364,7 +1390,18 @@ impl Run<'_> {
             self.tool_event(with("done", Some(&report)));
             return report;
         }
-        match decide(&self.ctx.mode, name, &args) {
+        let decision = decide(&self.ctx.mode, name, &args);
+        let change = if self.ctx.book.is_some() { coming_change(&self.ctx, name, &args) } else { None };
+        if !matches!(decision, Decision::Deny(_)) {
+            // before the user is asked: this edit would put back what an earlier fix replaced
+            if let (Some(book), Some((path, Some(old), new))) = (self.ctx.book.as_mut(), &change) {
+                if let Some(tell) = book.holds_back(path, old, new, &format!("{name} {args}")) {
+                    self.tool_event(with("skipped", Some(&tell)));
+                    return tell;
+                }
+            }
+        }
+        match decision {
             Decision::Deny(why) => {
                 self.tool_event(with("denied", Some(&why)));
                 return why;
@@ -1384,12 +1421,33 @@ impl Run<'_> {
             Ok(r) => {
                 self.calls.completed(name, &args);
                 self.unchecked |= matches!(name, "write_file" | "edit_file");
-                ("done", r)
+                ("done", self.remember(name, &args, change, r))
             }
             Err(e) => ("error", format!("Error: {e}")),
         };
         self.tool_event(with(status, Some(&result)));
         cap(result)
+    }
+
+    /// Note a finished edit or command in the folder's log. A file being read gets its earlier fixes added.
+    fn remember(&mut self, name: &str, args: &Value, change: Option<(PathBuf, Option<String>, String)>, result: String) -> String {
+        let why = if self.note.is_empty() { &self.asked } else { &self.note };
+        let Some(book) = self.ctx.book.as_mut() else { return result };
+        match (name, change) {
+            (_, Some((path, old, new))) => {
+                if let Err(e) = book.changed(&path, old.as_deref(), &new, why) {
+                    self.engine.log_line(&format!("[orbem] {e}"));
+                }
+            }
+            ("run_command", _) if result.lines().next() == Some("exit code 0") => book.ran(args["command"].as_str().unwrap_or("")),
+            ("read_file", _) => {
+                let fixes = resolve(&self.ctx, args["path"].as_str().unwrap_or("")).ok()
+                    .and_then(|p| self.ctx.book.as_ref().and_then(|b| b.fixes_in(&p)));
+                return result + &fixes.unwrap_or_default();
+            }
+            _ => {}
+        }
+        result
     }
 
     /// Ask the user, unless they allowed this kind of action for good in this folder.
@@ -1435,6 +1493,9 @@ impl Run<'_> {
         self.progress("Running your check", 0, 0, 0.0);
         let out = run_command(&self.ctx.dir, &cmd, Duration::from_secs(900), &self.cancel);
         let ok = out.lines().next() == Some("exit code 0");
+        if let Some(b) = self.ctx.book.as_mut() {
+            b.checked(ok);
+        }
         self.tool_event(card(if ok { "done" } else { "error" }, Some(&out)));
         (ok, out)
     }
@@ -1592,6 +1653,12 @@ pub fn prepare(ctx: &Ctx, msgs: &mut Vec<Value>, kind: Tools) -> Vec<Value> {
     if let Some(vision) = pc {
         sys.push_str("\n\n");
         sys.push_str(&crate::pc::prompt(vision));
+    }
+    if kind == Tools::Code {
+        if let Some(done) = ctx.book.as_ref().and_then(|b| b.earlier()) {
+            sys.push_str("\n\n");
+            sys.push_str(&done);
+        }
     }
     let conns = crate::mcp::connected();
     if !conns.is_empty() && kind != Tools::Research {
@@ -1761,6 +1828,9 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             run.compact_active(&mut msgs, request, &tools)?;
         }
         let step = run.stream(&msgs, &tools, &mut |r, t| r.emit(json!({"ev": "token", "id": gid, "text": t})), true)?;
+        if !step.text.trim().is_empty() {
+            run.answer = step.text.clone();
+        }
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -2034,7 +2104,7 @@ mod tests {
     }
 
     fn ctx(dir: &Path) -> Ctx {
-        Ctx { dir: dir.to_path_buf(), roots: vec![dir.to_path_buf()], mode: "auto".into(), ultracode: false, checkpoint: Some(dir.join(".ckpt")), research: false, memory: false, docs: vec![], pc: None, web: true }
+        Ctx { dir: dir.to_path_buf(), roots: vec![dir.to_path_buf()], mode: "auto".into(), ultracode: false, checkpoint: Some(dir.join(".ckpt")), research: false, memory: false, docs: vec![], pc: None, web: true, book: None }
     }
 
     #[test]
@@ -2060,6 +2130,25 @@ mod tests {
         let slow = run_command(&d, "Start-Sleep 30", Duration::from_secs(2), &cancel);
         assert!(slow.contains("timed out"), "{slow}");
         assert!(started.elapsed() < Duration::from_secs(15), "timeout must interrupt the sleeping process");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sees_a_change_before_it_is_made() {
+        let d = std::env::temp_dir().join(format!("orbem-change-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let c = ctx(&d);
+        std::fs::write(d.join("a.txt"), "one\r\ntwo\r\n").unwrap();
+        let args = json!({"path": "a.txt", "old_text": "one\ntwo", "new_text": "one\n2"});
+        let (p, old, new) = coming_change(&c, "edit_file", &args).unwrap();
+        assert_eq!((old.as_deref(), new.as_str()), (Some("one\r\ntwo\r\n"), "one\r\n2\r\n"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\r\ntwo\r\n"); // only looked
+        edit(&c, &args).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), new);
+        assert!(coming_change(&c, "edit_file", &args).is_none()); // its text is gone: the tool explains that
+        assert!(coming_change(&c, "write_file", &json!({"path": "a.txt", "content": new})).is_none());
+        assert_eq!(coming_change(&c, "write_file", &json!({"path": "b.txt", "content": "x"})).unwrap().1, None);
+        assert!(coming_change(&c, "write_file", &json!({"path": "../b.txt", "content": "x"})).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

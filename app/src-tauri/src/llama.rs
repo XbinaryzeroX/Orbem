@@ -316,6 +316,12 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             slot_switch(&engine, port, &conv_id);
         }
         crate::mcp::sync(&s.mcp_servers); // connectors: start the enabled ones (no-op when running)
+        let book = (tools_on && !companion && !research && s.work_log).then(|| engine.log_path.parent()).flatten()
+            .map(|d| crate::worklog::Book::new(d.join("worklog"), dir.clone(), &conv_id, &gen_id));
+        let asked = msgs.iter().rev().find(|m| m["role"] == "user").map(|m| match &m["content"] {
+            Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" "), // with photos
+            c => c.as_str().unwrap_or("").to_string(),
+        }).unwrap_or_default();
         let mut run = crate::agent::Run {
             engine: &engine,
             epoch,
@@ -323,7 +329,7 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             port,
             s: &s,
             ctx: crate::agent::Ctx { dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on,
-                checkpoint: engine.log_path.parent().map(|d| d.join("checkpoints").join(&gen_id)), research, memory: s.memory, docs, pc: crate::pc_control(&s), web: s.web_search },
+                checkpoint: engine.log_path.parent().map(|d| d.join("checkpoints").join(&gen_id)), research, memory: s.memory, docs, pc: crate::pc_control(&s), web: s.web_search, book },
             cancel: Arc::clone(&flag),
             thinking: !companion && (eff.thinking || (s.ultracode && tools_on) || research),
             slot: if companion { 1 } else { 0 },
@@ -350,10 +356,15 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             no_think: false,
             fails: 0,
             smooth: 0,
+            asked,
+            answer: String::new(),
         };
         let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control { crate::agent::Tools::Chat } else { crate::agent::Tools::None };
         let result = crate::agent::run_reply(&mut run, msgs, kind);
         crate::agent::forget_notes(&gen_id);
+        if let Some(Err(e)) = run.ctx.book.as_ref().map(|b| b.finish(&run.asked, &run.answer)) {
+            engine.log_line(&format!("[orbem] {e}"));
+        }
         run.pc = None; // done using the PC: stop watching Esc, take the bar away
         let secs = run.t0.elapsed().as_secs_f64();
         let cancelled = flag.load(Ordering::SeqCst);
