@@ -30,6 +30,7 @@ mod site;
 mod terminal;
 mod turn;
 mod update;
+mod voice;
 mod worklog;
 mod worktools;
 
@@ -744,26 +745,28 @@ async fn generate_image(app: AppHandle, conversation_id: String, prompt: String,
     Ok(json!({"user_message": user_message, "assistant_message": assistant_message}))
 }
 
-// ---- live voice: whisper.cpp (speech → text) and Piper (text → speech), both local on the CPU ----
-fn tool_cmd(exe: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new(exe);
-    c.current_dir(exe.parent().unwrap()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    c
+// ---- live voice: see voice.rs ----
+fn voice_places(state: &AppState) -> [PathBuf; 2] {
+    voice::places(&state.settings.lock().unwrap().project_root, state.settings_path.parent().unwrap())
 }
-fn voice_paths(root: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let t = Path::new(root).join("tools");
-    (t.join("whisper.cpp").join("bin").join("Release").join("whisper-cli.exe"), t.join("whisper.cpp").join("models").join("ggml-base.en.bin"),
-     t.join("piper").join("bin").join("piper").join("piper.exe"), t.join("piper").join("voices").join("en_US-lessac-medium.onnx"))
+fn voice_tmp(state: &AppState) -> PathBuf {
+    state.settings_path.parent().unwrap().join("voice")
 }
 #[tauri::command]
-fn voice_available(state: State<'_, AppState>) -> Value {
-    let (w, wm, p, pv) = voice_paths(&state.settings.lock().unwrap().project_root);
-    json!({"stt": w.is_file() && wm.is_file(), "tts": p.is_file() && pv.is_file()})
+fn voice_available(state: State<'_, AppState>) -> voice::Ready {
+    voice::ready(&voice_places(&state))
+}
+/// Download the voice files that are missing; progress arrives as "voice-setup" events.
+#[tauri::command]
+fn voice_setup(app: AppHandle, state: State<'_, AppState>) -> R<()> {
+    let places = voice_places(&state);
+    voice::setup(places, move |p| {
+        let _ = app.emit("voice-setup", p);
+    })
+}
+#[tauri::command]
+fn voice_setup_stop() {
+    voice::stop_setup();
 }
 /// Speech → text. The body is a 16 kHz mono WAV recording.
 #[tauri::command]
@@ -771,39 +774,22 @@ async fn transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) -> R<Strin
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected audio".into()) };
     let bytes = bytes.clone();
     let state = app.state::<AppState>();
-    let (exe, model, ..) = voice_paths(&state.settings.lock().unwrap().project_root);
-    let dir = state.settings_path.parent().unwrap().join("voice");
-    tauri::async_runtime::spawn_blocking(move || -> R<String> {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let wav = dir.join(format!("in-{}.wav", uuid::Uuid::new_v4()));
-        std::fs::write(&wav, &bytes).map_err(|e| e.to_string())?;
-        let out = tool_cmd(&exe).args(["-m", &model.display().to_string(), "-f", &wav.display().to_string(), "-nt", "-np", "-l", "en", "-t", "4"])
-            .output().map_err(|e| format!("speech recognition failed to start: {e}"));
-        let _ = std::fs::remove_file(&wav);
-        let text = String::from_utf8_lossy(&out?.stdout).trim().to_string();
-        let text = text.replace("[BLANK_AUDIO]", "").replace("[ Silence ]", "").trim().to_string();
-        Ok(text)
+    let (places, tmp) = (voice_places(&state), voice_tmp(&state));
+    tauri::async_runtime::spawn_blocking(move || voice::transcribe(&places, &tmp, &bytes)).await.map_err(|e| e.to_string())?
+}
+/// Text → speech as a WAV data: URL. `speed` < 1 is faster, > 1 slower. `speaker`: which voice.
+#[tauri::command]
+async fn synthesize(app: AppHandle, text: String, speed: Option<f32>, speaker: Option<u32>) -> R<String> {
+    let state = app.state::<AppState>();
+    let (places, tmp) = (voice_places(&state), voice_tmp(&state));
+    tauri::async_runtime::spawn_blocking(move || {
+        voice::speak(&places, &tmp, &text, speed.unwrap_or(1.0), speaker).map(|wav| format!("data:audio/wav;base64,{}", b64(&wav)))
     }).await.map_err(|e| e.to_string())?
 }
-/// Text → speech as a WAV data: URL. `speed` < 1 is faster, > 1 slower (Piper's length scale).
+/// The conversation is over: unload the voice.
 #[tauri::command]
-async fn synthesize(app: AppHandle, text: String, speed: Option<f32>) -> R<String> {
-    let state = app.state::<AppState>();
-    let (.., exe, voice) = voice_paths(&state.settings.lock().unwrap().project_root);
-    let dir = state.settings_path.parent().unwrap().join("voice");
-    tauri::async_runtime::spawn_blocking(move || -> R<String> {
-        use std::io::Write as _;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let wav = dir.join(format!("out-{}.wav", uuid::Uuid::new_v4()));
-        let scale = format!("{:.2}", speed.unwrap_or(1.0).clamp(0.6, 1.6));
-        let mut child = tool_cmd(&exe).args(["--model", &voice.display().to_string(), "--output_file", &wav.display().to_string(), "--length_scale", &scale])
-            .spawn().map_err(|e| format!("speech failed to start: {e}"))?;
-        child.stdin.take().unwrap().write_all(text.replace('\n', " ").as_bytes()).map_err(|e| e.to_string())?;
-        child.wait().map_err(|e| e.to_string())?;
-        let data = std::fs::read(&wav).map_err(|_| "speech produced no audio".to_string())?;
-        let _ = std::fs::remove_file(&wav);
-        Ok(format!("data:audio/wav;base64,{}", b64(&data)))
-    }).await.map_err(|e| e.to_string())?
+async fn voice_rest() {
+    let _ = tauri::async_runtime::spawn_blocking(voice::rest).await;
 }
 /// A built-in companion character (its personality lives in assistant instructions with a fixed id).
 #[tauri::command]
@@ -2285,6 +2271,9 @@ fn main() {
             extract_pdf,
             list_canvases,
             voice_available,
+            voice_setup,
+            voice_setup_stop,
+            voice_rest,
             transcribe,
             synthesize,
             ensure_companion,
@@ -2324,6 +2313,8 @@ fn main() {
             }
             st.engine.stop_process("app closed");
             docs::stop_embedder();
+            voice::stop_setup();
+            voice::rest();
             mcp::stop_all();
             worktools::stop_all_jobs();
         }

@@ -623,7 +623,8 @@ function renderHomeControls() {
   ha.hidden = !a;
   $("#home-greeting").hidden = !!a;
   $("#recent-cards").hidden = !!a;
-  if (a) ha.innerHTML = `<div class="ae">${esc(a.emoji || "🤖")}</div><h1>${esc(a.name)}</h1><p>${esc(a.description || "")}</p>`;
+  const comp = a && typeof companionById === "function" && companionById(a.id);
+  if (a) ha.innerHTML = `${comp ? avatarHTML(comp) : `<div class="ae">${esc(a.emoji || "🤖")}</div>`}<h1>${esc(a.name)}</h1><p>${esc(a.description || "")}</p>`;
   const starters = a ? a.starters
     : state.convs.length ? []
     : ["Explain what a Rust lifetime is, with an example", "Write a Python function that parses a CSV file", "Find the bug: def avg(xs): return sum(xs)/len(xs)", "Write unit tests for a stack class in C++"];

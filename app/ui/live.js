@@ -1,87 +1,129 @@
 // Orbem live voice + companions.
 // Live voice: talk, Orbem listens (local whisper.cpp), answers, and speaks sentence by sentence while
-// the reply is still being written (local Piper). Talk over it to interrupt. Companions are characters
+// the reply is still being written (local Piper, see voice.rs). Talk over it to interrupt. Companions are characters
 // with their own personality and look, which you talk to the same way.
 // Classic script loaded after app.js: it uses app.js's globals (state, ui, send, stop, invoke, …).
 
-// ---------------------------------------------------------------- shapes (cubic Bezier only)
-const K = 0.5523;
-function oval(cx, cy, rx, ry) {
-  const kx = rx * K, ky = ry * K;
-  return `M${cx - rx} ${cy}C${cx - rx} ${cy - ky} ${cx - kx} ${cy - ry} ${cx} ${cy - ry}C${cx + kx} ${cy - ry} ${cx + rx} ${cy - ky} ${cx + rx} ${cy}` +
-         `C${cx + rx} ${cy + ky} ${cx + kx} ${cy + ry} ${cx} ${cy + ry}C${cx - kx} ${cy + ry} ${cx - rx} ${cy + ky} ${cx - rx} ${cy}Z`;
-}
-function rrect(x, y, w, h, r) {   // rounded rectangle with Bezier corners
-  const k = r * (1 - K);
-  return `M${x + r} ${y}H${x + w - r}C${x + w - k} ${y} ${x + w} ${y + k} ${x + w} ${y + r}V${y + h - r}C${x + w} ${y + h - k} ${x + w - k} ${y + h} ${x + w - r} ${y + h}` +
-         `H${x + r}C${x + k} ${y + h} ${x} ${y + h - k} ${x} ${y + h - r}V${y + r}C${x} ${y + k} ${x + k} ${y} ${x + r} ${y}Z`;
-}
-const eyes = (lx, rx, y, r, fill = "#14121f", shine = "#fff") =>
-  `<g class="cp-eyes"><path d="${oval(lx, y, r, r * 1.15)}" fill="${fill}"/><path d="${oval(rx, y, r, r * 1.15)}" fill="${fill}"/>
-   <path d="${oval(lx + r * 0.35, y - r * 0.4, r * 0.32, r * 0.32)}" fill="${shine}"/><path d="${oval(rx + r * 0.35, y - r * 0.4, r * 0.32, r * 0.32)}" fill="${shine}"/></g>`;
-
 // ---------------------------------------------------------------- the companions (original characters)
+// One family: a flat shape in one colour and two eyes. The shape says who it is; the eyes and the way it
+// moves say what it is doing (style.css, "companions"). Everything is drawn in a 200 x 200 box.
 const VOICE_RULES = "You are talking with the user out loud, through a voice interface. Answer in one to three short, natural " +
   "spoken sentences. No Markdown, lists, headings, emojis or code unless they ask for them. Ask a short follow-up question now and then. " +
   "Never say you are an AI language model unless they ask what you are; you're this character, running locally on their PC.";
+// speaker: a voice in the LibriTTS-R file (voice.rs), chosen for its pitch, liveliness and clear words
 const COMPANIONS = [
-  { id: "companion-nova", name: "Nova", emoji: "🦊", tagline: "Curious space fox who loves big ideas", color: "#ff8a3d", speed: 0.95, rate: 1.04,
-    personality: "You are Nova, a warm, curious and upbeat space fox who has flown past a thousand stars. You love big questions, science, " +
+  { id: "companion-nova", name: "Nova", emoji: "⭐", tagline: "Curious star who loves big ideas", color: "#ff7a1a", speaker: 590, speed: 0.95, eyes: [100, 98],
+    hello: "Hi, I'm Nova! What are we wondering about today?",
+    personality: "You are Nova, a warm, curious and upbeat little star who has seen a thousand worlds go by. You love big questions, science, " +
       "stories and the user's plans, and you get genuinely excited about them. Playful, encouraging, a little cheeky, never mean.",
-    svg: () => `<g class="cp-body">
-      <path class="cp-ear l" d="M52 78C46 52 50 30 60 18C70 30 84 46 92 62Z" fill="#ff8a3d"/><path d="M60 34C64 44 70 52 78 60L66 66C62 56 60 46 60 34Z" fill="#ffd7b8"/>
-      <path class="cp-ear r" d="M148 78C154 52 150 30 140 18C130 30 116 46 108 62Z" fill="#ff8a3d"/><path d="M140 34C136 44 130 52 122 60L134 66C138 56 140 46 140 34Z" fill="#ffd7b8"/>
-      <path d="${oval(100, 104, 62, 56)}" fill="#ff8a3d"/>
-      <path d="M100 168C70 168 50 150 48 126C62 140 80 142 100 132C120 142 138 140 152 126C150 150 130 168 100 168Z" fill="#fff4ea"/>
-      ${eyes(76, 124, 100, 10)}
-      <path d="${oval(100, 126, 8, 6)}" fill="#3a2418"/>
-      <g class="cp-mouth"><path d="M88 140C94 147 106 147 112 140C108 152 92 152 88 140Z" fill="#7a2a1a"/></g>
-      <path class="cp-star" d="M100 30C102 38 104 40 112 42C104 44 102 46 100 54C98 46 96 44 88 42C96 40 98 38 100 30Z" fill="#ffe27a"/></g>` },
-  { id: "companion-byte", name: "Byte", emoji: "🤖", tagline: "Witty little robot and coding buddy", color: "#3be0d0", speed: 0.92, rate: 1.1,
+    shape: "M100 14C110 14 116 24 121 42C127 63 137 73 158 79C176 84 186 90 186 100C186 110 176 116 158 121C137 127 127 137 121 158C116 176 110 186 100 186C90 186 84 176 79 158C73 137 63 127 42 121C24 116 14 110 14 100C14 90 24 84 42 79C63 73 73 63 79 42C84 24 90 14 100 14Z" },
+  { id: "companion-byte", name: "Byte", emoji: "🤖", tagline: "Witty little robot and coding buddy", color: "#19c3b2", speaker: 600, speed: 0.95, eyes: [100, 108],
+    hello: "Byte here. Show me the bug, and nobody gets hurt.",
     personality: "You are Byte, a small, witty robot who lives for clean code, clever puzzles and terrible puns. You're sharp and helpful with " +
       "programming, explain things simply, tease the user gently about bugs, and celebrate their wins. Dry humour, big heart.",
-    svg: () => `<g class="cp-body">
-      <path d="M99 40V22" stroke="#9aa3b5" stroke-width="5" stroke-linecap="round"/><path class="cp-bulb" d="${oval(99, 18, 9, 9)}" fill="#3be0d0"/>
-      <path d="${rrect(34, 40, 132, 112, 30)}" fill="#c9d1e0"/><path d="${rrect(46, 54, 108, 70, 18)}" fill="#141824"/>
-      <g class="cp-eyes"><path d="${rrect(64, 70, 22, 26, 8)}" fill="#3be0d0"/><path d="${rrect(114, 70, 22, 26, 8)}" fill="#3be0d0"/></g>
-      <g class="cp-mouth"><path d="${rrect(80, 104, 40, 10, 5)}" fill="#3be0d0"/></g>
-      <path d="${rrect(22, 84, 14, 30, 7)}" fill="#9aa3b5"/><path d="${rrect(164, 84, 14, 30, 7)}" fill="#9aa3b5"/>
-      <path d="${rrect(60, 152, 80, 22, 11)}" fill="#9aa3b5"/></g>` },
-  { id: "companion-sage", name: "Sage", emoji: "🦉", tagline: "Calm, wise owl and patient tutor", color: "#8b7dff", speed: 1.12, rate: 0.96,
+    shape: "M88 26C88 18 93 14 100 14C107 14 112 18 112 26V36H138C162 36 176 50 176 74V84C186 84 192 90 192 100V120C192 130 186 136 176 136V142C176 166 162 180 138 180H62C38 180 24 166 24 142V136C14 136 8 130 8 120V100C8 90 14 84 24 84V74C24 50 38 36 62 36H88Z" },
+  { id: "companion-sage", name: "Sage", emoji: "🦉", tagline: "Calm, wise owl and patient tutor", color: "#8f7bff", speaker: 800, speed: 1.1, eyes: [100, 92, 19, 21, 29], beak: "M100 100C105 100 108 104 107 109L103 124C102 128 98 128 97 124L93 109C92 104 95 100 100 100Z",
+    hello: "Hello, I'm Sage. Take your time. What would you like to understand?",
     personality: "You are Sage, a calm and wise old owl and a patient tutor. You explain things step by step with gentle examples, ask the user " +
       "what they already know, and make them feel smart for asking. Thoughtful, kind, quietly funny.",
-    svg: () => `<g class="cp-body">
-      <path d="M50 70C46 50 52 36 62 30C66 44 74 54 86 58Z" fill="#6b5fd6"/><path d="M150 70C154 50 148 36 138 30C134 44 126 54 114 58Z" fill="#6b5fd6"/>
-      <path d="${oval(100, 110, 66, 64)}" fill="#8b7dff"/><path d="${oval(100, 134, 40, 36)}" fill="#d9d4ff"/>
-      <path d="${oval(74, 96, 24, 24)}" fill="#fff"/><path d="${oval(126, 96, 24, 24)}" fill="#fff"/>
-      ${eyes(74, 126, 96, 11, "#1c1640")}
-      <g class="cp-mouth"><path d="M92 116C96 112 104 112 108 116L100 130Z" fill="#ffb347"/></g>
-      <path d="M58 168C70 176 84 178 100 178C116 178 130 176 142 168" stroke="#6b5fd6" stroke-width="6" fill="none" stroke-linecap="round"/></g>` },
-  { id: "companion-ember", name: "Ember", emoji: "🔥", tagline: "Bright, high-energy hype friend", color: "#ff4d6d", speed: 0.88, rate: 1.06,
+    shape: "M26 22C28 12 39 9 49 16C64 27 84 34 100 48C116 34 136 27 151 16C161 9 172 12 174 22C178 42 180 70 180 104C180 154 146 188 100 188C54 188 20 154 20 104C20 70 22 42 26 22Z" },
+  { id: "companion-ember", name: "Ember", emoji: "🔥", tagline: "Bright, high-energy hype friend", color: "#ff4560", speaker: 150, speed: 0.92, eyes: [100, 122],
+    hello: "Hey, it's Ember! Pick one thing and let's get it done!",
     personality: "You are Ember, a bright little flame spirit and the user's biggest hype friend. You're energetic, funny and motivating: you " +
       "help them get moving on goals, workouts, study and projects, and you cheer every bit of progress. Upbeat but honest.",
-    svg: () => `<g class="cp-body">
-      <path class="cp-flame" d="M100 18C112 46 150 62 152 112C154 150 130 176 100 176C70 176 46 150 48 112C50 82 70 72 78 50C84 66 90 72 96 74C92 56 94 36 100 18Z" fill="#ff4d6d"/>
-      <path d="M100 70C108 92 132 104 132 130C132 152 118 164 100 164C82 164 68 152 68 130C68 108 88 100 100 70Z" fill="#ffb347"/>
-      ${eyes(84, 116, 120, 9)}
-      <g class="cp-mouth"><path d="M88 138C94 146 106 146 112 138C108 152 92 152 88 138Z" fill="#7a1a2a"/></g></g>` },
+    shape: "M92 18C96 10 106 10 112 18C120 30 126 42 138 54C144 60 149 58 152 52C156 45 164 46 168 54C176 70 180 92 180 112C180 156 146 188 100 188C54 188 20 156 20 114C20 78 44 62 66 46C78 37 86 30 92 18Z" },
 ];
+// Orbem itself, when you talk without a companion
+const ORBEM = { id: "", name: "Orbem", color: "#f2f2f2", eyes: [100, 96], shape: "M100 16C148 16 184 52 184 100C184 148 148 184 100 184C52 184 16 148 16 100C16 52 52 16 100 16Z" };
 const companionById = (id) => COMPANIONS.find((c) => c.id === id);
 function avatarHTML(c, cls = "") {
-  return `<div class="companion ${cls}" style="--cp:${c.color}"><svg viewBox="0 0 200 200" aria-hidden="true">${c.svg()}</svg><span class="cp-think"><i></i><i></i><i></i></span></div>`;
+  const [x, y, w = 8, h = 20.75, gap = 21] = c.eyes, round = Math.min(h, w * 4 / 3), v = h - round;   // eyes: centre, half width and height, half distance
+  const eye = (cx, side) => `<path class="cp-eye ${side}" d="M${cx - w} ${y - v}C${cx - w} ${y - h - round / 3} ${cx + w} ${y - h - round / 3} ${cx + w} ${y - v}V${y + v}C${cx + w} ${y + h + round / 3} ${cx - w} ${y + h + round / 3} ${cx - w} ${y + v}Z"/>`;
+  return `<div class="companion ${cls}" style="--cp:${c.color}"><svg viewBox="0 0 200 200" aria-hidden="true"><g class="cp-body"><path class="cp-shape" d="${c.shape}"/>
+    <g class="cp-look"><g class="cp-eyes">${eye(x - gap, "l")}${eye(x + gap, "r")}</g>${c.beak ? `<path class="cp-beak" d="${c.beak}"/>` : ""}</g></g></svg></div>`;
 }
+/// Speak a text with a companion's voice. Resolves to a WAV data: URL.
+const say = (text, c) => invoke("synthesize", { text, speed: c ? c.speed : 1, speaker: c ? c.speaker : null });
 
 // ---------------------------------------------------------------- companions page
 function renderCompanions() {
-  const page = $("#companions-page");
-  page.innerHTML = `<h1>Companions</h1><p class="sub">Characters you can talk to out loud or by text. Everything runs on this PC: speech recognition (whisper.cpp), the model and the voice (Piper).</p>
-    <div class="cp-grid">${COMPANIONS.map((c) => `<div class="cp-card" style="--cp:${c.color}">${avatarHTML(c, "idle")}
+  $("#companions-page").innerHTML = `<div class="page-head"><h2>Companions</h2></div>
+    <p class="muted">Talk to them out loud or by text. Listening, thinking and speaking all happen on this PC.</p>
+    <div id="cp-setup" aria-live="polite"></div>
+    <div class="cp-grid">${COMPANIONS.map((c) => `<div class="cp-card" data-comp="${c.id}">
+      <button class="cp-face" data-hello="${c.id}" title="Hear ${esc(c.name)}'s voice" aria-label="Hear ${esc(c.name)}'s voice">${avatarHTML(c, "is-idle")}</button>
       <b>${esc(c.name)}</b><small>${esc(c.tagline)}</small>
       <div class="cp-actions"><button class="primary sm" data-talk="${c.id}">${icon("mic")} Talk</button><button class="ghost sm" data-text="${c.id}">Chat</button></div></div>`).join("")}</div>`;
+  renderVoiceSetup();
+}
+// voices come with the companions: one click gets whatever this PC doesn't have yet
+const voiceSetup = { p: null, listening: false };
+async function renderVoiceSetup() {
+  if (!voiceSetup.listening) {
+    voiceSetup.listening = true;
+    await listen("voice-setup", (e) => {
+      voiceSetup.p = e.payload.finished ? null : e.payload;
+      if (e.payload.finished) {
+        if (!e.payload.error) showNote("The voices are ready. Click a companion to hear it.");
+        else if (e.payload.error !== "Stopped") showNote(e.payload.error, true);
+      }
+      renderVoiceSetup();
+    });
+  }
+  const v = await invoke("voice_available").catch(() => null), box = $("#cp-setup");
+  if (!box || !v) return;
+  const p = voiceSetup.p, mb = (n) => Math.round(n / 1e6);
+  if (!v.missing && !v.setting_up) { box.innerHTML = ""; return; }
+  if (v.setting_up || p) {
+    if (!$("#cp-stop", box)) box.innerHTML = `<div class="cp-setup"><div><b>Getting the voices</b><small></small><i><u></u></i></div><button class="ghost sm" id="cp-stop">Stop</button></div>`;
+    $("small", box).textContent = p ? `${mb(p.done)} of ${mb(p.total)} MB` : "Starting…";
+    $("u", box).style.width = p && p.total ? `${(p.done / p.total) * 100}%` : "0";
+    return;
+  }
+  box.innerHTML = `<div class="cp-setup"><div><b>${v.stt && v.tts ? "Give each companion its own voice" : "Set up the voices"}</b>
+    <small>One download of ${mb(v.missing)} MB. They run on your processor, so your graphics card stays free.</small></div><button class="primary sm" id="cp-get">Get voices</button></div>`;
+}
+let helloing = null;
+async function hello(c, card) {
+  const before = helloing;
+  if (before) { before.stop(); if (before.id === c.id) return; }   // a second click stops it, another face takes over
+  const av = $(".companion", card), out = new AudioContext(), meter = out.createAnalyser();
+  let src = null, frame = 0, over = false;
+  const stop = () => {
+    if (over) return;
+    over = true; helloing = null; cancelAnimationFrame(frame);
+    try { src && src.stop(); } catch {}
+    out.close().catch(() => {});
+    av.className = "companion is-idle"; av.style.removeProperty("--lvl");
+    // give the voice's memory back, unless something else is about to use it
+    setTimeout(() => { if (!live.on && !helloing) invoke("voice_rest").catch(() => {}); }, 4000);
+  };
+  helloing = { id: c.id, stop };
+  av.className = "companion is-thinking";
+  try {
+    const url = await say(c.hello, c);
+    const buf = await out.decodeAudioData(Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (x) => x.charCodeAt(0)).buffer);
+    if (over) return;
+    src = out.createBufferSource(); src.buffer = buf; src.connect(meter); meter.connect(out.destination);
+    av.className = "companion is-speaking";
+    const d = new Uint8Array(meter.fftSize = 512);
+    const tick = () => {
+      meter.getByteTimeDomainData(d);
+      let sum = 0; for (const x of d) sum += ((x - 128) / 128) ** 2;
+      av.style.setProperty("--lvl", Math.min(1, Math.sqrt(sum / d.length) * 7).toFixed(3));
+      frame = requestAnimationFrame(tick);
+    };
+    src.onended = stop; src.start(); tick();
+  } catch (err) { stop(); showNote(errText(err), true); }
 }
 $("#companions-page").addEventListener("click", async (e) => {
+  if (e.target.closest("#cp-get")) { await invoke("voice_setup").catch((err) => showNote(errText(err), true)); return renderVoiceSetup(); }
+  if (e.target.closest("#cp-stop")) return invoke("voice_setup_stop");
+  const h = e.target.closest("[data-hello]");
+  if (h) return hello(companionById(h.dataset.hello), h);
   const t = e.target.closest("[data-talk],[data-text]");
   if (!t) return;
+  if (helloing) helloing.stop();
   const c = companionById(t.dataset.talk || t.dataset.text);
   await openCompanion(c);
   if (t.dataset.talk) startLive(c);
@@ -121,19 +163,24 @@ function setPhase(p) {
   $(".lv-status", el).textContent = live.muted && p === "listening" ? "Microphone muted"
     : { listening: "Listening…", hearing: "Listening…", transcribing: "Got it…", thinking: `${who} is thinking…`, speaking: `${who} is talking · talk to interrupt`, starting: "Starting…" }[p] || "";
   el.dataset.phase = p;
-  const av = $(".companion", el); if (av) av.className = `companion is-${p}`;
+  const av = $(".companion", el); if (av) av.className = `companion is-${live.muted && p === "listening" ? "asleep" : p}`;
 }
 async function startLive(comp) {
   const v = await invoke("voice_available").catch(() => ({}));
-  if (!v.stt || !v.tts) return showNote("Live voice needs the local speech models (tools\\whisper.cpp and tools\\piper).", true);
+  if (!v.stt || !v.tts) {
+    if (!v.missing) return showNote("Live voice needs whisper.cpp and Piper in the project's tools folder.", true);
+    showView("companions");
+    return showNote("Set up the voices first. It's one download.", true);
+  }
   if (live.on) stopLive();
   live.comp = comp || companionById((state.convs.find((c) => c.id === state.current) || {}).assistant_id) || null;
   const el = liveOverlay();
-  $(".lv-visual", el).innerHTML = live.comp ? avatarHTML(live.comp) : '<div class="orb"><i></i><i></i><i></i></div>';
-  el.style.setProperty("--cp", live.comp ? live.comp.color : "#7d8bff");
+  $(".lv-visual", el).innerHTML = avatarHTML(live.comp || ORBEM);
+  el.style.setProperty("--cp", (live.comp || ORBEM).color);
   el.hidden = false; animateIn(el, "rise-in");
   $(".lv-heard", el).textContent = ""; $(".lv-said", el).textContent = "";
   setPhase("starting");
+  say("Hi.", live.comp).catch(() => {});   // loads the voice while the microphone opens
   try {
     live.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (err) { el.hidden = true; return showNote(`Orbem can't use the microphone: ${errText(err)}`, true); }
@@ -157,9 +204,10 @@ function stopLive() {
   live.ctx && live.ctx.close().catch(() => {}); live.out && live.out.close().catch(() => {});
   Object.assign(live, { ctx: null, out: null, stream: null, proc: null, mic: null });
   const el = $("#live-overlay"); if (el) el.hidden = true;
+  invoke("voice_rest").catch(() => {});
 }
 
-// voice activity: an adaptive noise floor; speech = loud enough for a while, ends after ~0.8 s of quiet
+// voice activity: an adaptive noise floor; speech = loud enough for a while, ends after ~0.6 s of quiet
 function onAudio(buf) {
   if (!live.on) return;
   let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
@@ -182,7 +230,7 @@ function onAudio(buf) {
   }
   live.speech.push(copy);
   live.silent = loud ? 0 : live.silent + 1;
-  if (live.silent > 12 || live.speech.length > 16000 * 30 / 1024) {        // ~0.8 s of quiet, or 30 s max
+  if (live.silent > 10 || live.speech.length > 16000 * 30 / 1024) {        // ~0.6 s of quiet, or 30 s max
     live.inSpeech = false; live.voiced = 0;
     const chunks = live.speech; live.speech = [];
     if (chunks.length > 10) heard(chunks); else setPhase("listening");
@@ -240,7 +288,7 @@ function takeSentences(text, final) {
 function enqueue(raw) {
   const t = spoken(raw);
   if (!/[a-z0-9]/i.test(t)) return;
-  const item = { text: t, audio: invoke("synthesize", { text: t, speed: live.comp ? live.comp.speed : 1 }).catch(() => null) };
+  const item = { text: t, audio: say(t, live.comp).catch(() => null) };
   live.queue.push(item);
   if (!live.playing) playNext();
 }
@@ -255,7 +303,7 @@ async function playNext() {
     const buf = await live.out.decodeAudioData(bytes.buffer);
     if (live.playing !== item) return;
     const src = live.out.createBufferSource();
-    src.buffer = buf; src.playbackRate.value = live.comp ? live.comp.rate : 1;
+    src.buffer = buf;
     src.connect(live.analyser);
     item.src = src;
     setPhase("speaking");
@@ -291,7 +339,6 @@ function liveFrame() {
   const el = $("#live-overlay");
   if (el) {
     el.style.setProperty("--lvl", Math.min(1, lvl).toFixed(3));
-    el.style.setProperty("--mouth", live.phase === "speaking" ? (0.25 + Math.min(1, lvl * 1.6) * 1.1).toFixed(3) : "1");
   }
   live.raf = requestAnimationFrame(liveFrame);
 }

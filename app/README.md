@@ -170,6 +170,11 @@ fails with a clear message.
     "not supported".
 - **Projects:** a name, instructions and an optional **folder** whose `CLAUDE.md` and `AGENTS.md` are read at
   every message and added to the system prompt.
+- **Companions and live voice:** Nova, Byte, Sage and Ember each have their own look, personality and voice. Click a face to
+  hear it, **Talk** to speak with it, and start talking to interrupt. whisper.cpp listens and Piper speaks, both on the CPU,
+  so the graphics card stays free. If the files are missing, **Get voices** on the Companions page downloads them (258 MB,
+  Windows). The voices come from [LibriTTS-R](http://www.openslr.org/141/) (CC BY 4.0) through
+  [piper-voices](https://huggingface.co/rhasspy/piper-voices).
 - **Messages:** Copy, Edit and resend (↑ in an empty box edits your last message), 👍/👎 (saved for future
   preference training), Read aloud (Windows voices), Regenerate and stats. Files (code, text, .md) can be
   attached or dragged in.

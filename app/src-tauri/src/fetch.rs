@@ -377,7 +377,7 @@ fn file(hub: &str, l: &Link, f: &Part, to: &Path, stop: &AtomicBool, p: &mut Pro
 
 /// The file from byte `at` on, read in a thread of its own so a silent connection can be given up.
 /// Err(_, true): not worth another try.
-fn pieces(url: &str, at: u64) -> Result<mpsc::Receiver<Vec<u8>>, (String, bool)> {
+pub(crate) fn pieces(url: &str, at: u64) -> Result<mpsc::Receiver<Vec<u8>>, (String, bool)> {
     let r = agent().get(url).header("Range", format!("bytes={at}-")).call().map_err(|e| (e.to_string(), false))?;
     let status = r.status().as_u16();
     // 200 means the server ignored the range and starts over
@@ -397,7 +397,7 @@ fn pieces(url: &str, at: u64) -> Result<mpsc::Receiver<Vec<u8>>, (String, bool)>
     Ok(rx)
 }
 
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
