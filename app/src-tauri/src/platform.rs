@@ -8,9 +8,15 @@ pub fn home() -> Option<std::ffi::OsString> {
 }
 
 /// PowerShell: Windows PowerShell on Windows, PowerShell 7 (`pwsh`) elsewhere. On Linux the command leads
-/// its own process group, so `kill_tree` can end everything it started.
+/// its own process group, so `kill_tree` can end everything it started. PowerShell 7 colours its output even
+/// when nothing can show colours; NO_COLOR keeps those codes out of the terminal and out of what models read.
 pub fn powershell() -> Command {
-    if cfg!(windows) { Command::new("powershell.exe") } else { grouped("pwsh") }
+    if cfg!(windows) {
+        return Command::new("powershell.exe");
+    }
+    let mut c = grouped("pwsh");
+    c.env("NO_COLOR", "1");
+    c
 }
 
 pub fn grouped(program: &str) -> Command {
@@ -35,6 +41,17 @@ pub fn kill_tree(pid: u32) -> Command {
         c.args(["-KILL", "--", &format!("-{pid}")]);
     }
     c
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn powershell_output_has_no_colour_codes() {
+        let o = super::powershell().args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Get-Location; Get-Item /no/such/file"]).output().unwrap();
+        let text = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+        assert!(text.contains("Path") && text.contains("/no/such/file"), "{text:?}");
+        assert!(!text.contains('\x1b'), "{text:?}");
+    }
 }
 
 /// Test paths are written the Windows way; off Windows, C:\x\y becomes /x/y.

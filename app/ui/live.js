@@ -168,6 +168,7 @@ function setPhase(p) {
 async function startLive(comp) {
   const v = await invoke("voice_available").catch(() => ({}));
   if (!v.stt || !v.tts) {
+    if (onLinux) return showNote("Live voice is only on Windows for now. You can still chat by text.", true);
     if (!v.missing) return showNote("Live voice needs whisper.cpp and Piper in the project's tools folder.", true);
     showView("companions");
     return showNote("Set up the voices first. It's one download.", true);

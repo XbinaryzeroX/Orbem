@@ -2108,10 +2108,12 @@ mod single_instance {
 
 fn main() {
     let profile = profile_name();
-    let title = match &profile { Some(p) => format!("Orbem ({p})"), None => "Orbem".to_string() };
     #[cfg(windows)]
-    if !single_instance::claim(profile.as_deref(), &title) {
-        return;
+    {
+        let title = match &profile { Some(p) => format!("Orbem ({p})"), None => "Orbem".to_string() };
+        if !single_instance::claim(profile.as_deref(), &title) {
+            return;
+        }
     }
     // a profile also gets its own WebView2 browser-data folder: a test or development copy never shares
     // (and so can never break) the browser data of the real Orbem
