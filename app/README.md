@@ -12,7 +12,7 @@ Newer versions update themselves in Settings → About. The steps below are for 
 Use PowerShell in the folder containing `orbem.exe`. If your old download has a versioned name, rename it
 to `orbem.exe` once so your shortcut can always launch the same file. Close Orbem before updating.
 
-With [GitHub CLI](https://cli.github.com/) signed into an account that can access the private repository,
+With [GitHub CLI](https://cli.github.com/) signed in to any GitHub account,
 download the two updater files once and run the command.
 
 ```powershell
@@ -181,7 +181,7 @@ fails with a clear message.
   hear it, **Talk** to speak with it, and start talking to interrupt. whisper.cpp listens and Piper speaks, both on the CPU,
   so the graphics card stays free. If the files are missing, **Get voices** on the Companions page downloads them (258 MB,
   Windows). The voices come from [LibriTTS-R](http://www.openslr.org/141/) (CC BY 4.0) through
-  [piper-voices](https://huggingface.co/rhasspy/piper-voices).
+  [piper-voices](https://huggingface.co/rhasspy/piper-voices). See the [licences of the speech tools](../tools/THIRD-PARTY-NOTICES.md).
 - **Messages:** Copy, Edit and resend (↑ in an empty box edits your last message), 👍/👎 (saved for future
   preference training), Read aloud (Windows voices), Regenerate and stats. Files (code, text, .md) can be
   attached or dragged in.

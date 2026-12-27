@@ -10,7 +10,7 @@ Close Orbem. From this project folder, run
 .\update.cmd
 ```
 
-Use `.\update.cmd -Check` to check without installing. You need [GitHub CLI](https://cli.github.com/) signed in with access to this private repository (`gh auth login`). If your checkout predates the command, run `git pull --ff-only` first.
+Use `.\update.cmd -Check` to check without installing. You need [GitHub CLI](https://cli.github.com/) signed in to any GitHub account (`gh auth login`). If your checkout predates the command, run `git pull --ff-only` first.
 
 The command updates `app\src-tauri\target\release\orbem.exe` from the latest stable release. It verifies the SHA-256 digest and app version, then keeps the previous executable as `orbem.exe.bak`. It leaves your chats, settings, local models, inference tools and source files in place. See [portable updates](app/README.md#update-a-portable-copy) for other install locations.
 
@@ -123,6 +123,11 @@ docs/adr/         architecture decision records
 docs/reports/     hardware, model selection, baseline, smoke test, data reports
 experiments/      runs/, evals/ (git-ignored artifacts; summaries are copied into docs/reports)
 ```
+
+## Third-party tools
+
+The speech tools in `tools/` (Piper, whisper.cpp and what they include) belong to their makers. See
+[their licences](tools/THIRD-PARTY-NOTICES.md). Orbem's own code has no licence yet.
 
 ## Reproducibility
 
