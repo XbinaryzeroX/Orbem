@@ -99,6 +99,11 @@ impl Calls {
         self.consecutive_skips >= 3
     }
 
+    /// Persistence mode starts over with another approach.
+    pub fn forgive(&mut self) {
+        self.consecutive_skips = 0;
+    }
+
     // A command can be a build, test or other check whose inputs just changed.
     // Keep refusals and unrelated actions in the guard, including earlier writes.
     pub fn completed(&mut self, name: &str, args: &Value) {

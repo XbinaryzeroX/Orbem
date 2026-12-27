@@ -71,6 +71,7 @@ const ICONS = {
   plug: '<path d="M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v4.5"/>',
   gauge: '<path d="M4.5 16a8 8 0 1 1 15 0"/><path d="m12 12 3.5-3"/>',
   slash: '<path d="M15 4 9 20"/>',
+  infinity: '<path d="M12 12c-1.8-2.7-3.3-4-5-4a4 4 0 0 0 0 8c1.7 0 3.2-1.3 5-4s3.3-4 5-4a4 4 0 0 1 0 8c-1.7 0-3.2-1.3-5-4z"/>',
   home: '<path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/>',
   checkSquare: '<path d="M8.55 4L15.45 4C18.52 4 20 5.48 20 8.55L20 15.45C20 18.52 18.52 20 15.45 20L8.55 20C5.48 20 4 18.52 4 15.45L4 8.55C4 5.48 5.48 4 8.55 4Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
   at: '<circle cx="12" cy="12" r="3.6"/><path d="M15.6 12v1.4a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.5 7"/>',
@@ -784,12 +785,39 @@ const agentModel = () => { const c = currentModel(); return !!c && c.choice === 
 function renderPermBtn() {
   const p = PERMS.find((x) => x[0] === (state.settings.permission_mode || "manual")) || PERMS[1];
   renderPcBtn();
+  renderPersistBtn();
   ui.permBtn.innerHTML = `<span>${esc(p[1] === "Bypass permissions" ? "Bypass" : p[1])}</span>`;
   ui.permBtn.classList.toggle("danger", p[0] === "bypass");
   ui.permBtn.classList.toggle("off", !agentModel());
   ui.permBtn.title = agentModel() ? `Permission mode: ${p[1]}. ${p[2]}.`
     : `Permission mode: ${p[1]}. The agent tools (files and commands) work with llama.cpp models like Qwen3.6; ${currentModel()?.label || "this model"} only chats.`;
 }
+// ---- persistence mode: Orbem decides instead of asking, and works until the task is done (agent.rs)
+function renderPersistBtn() {
+  const b = $("#persist-btn"), on = !!state.settings.persist, can = agentModel();
+  b.innerHTML = `${icon("infinity")}<span>${on ? "Persist on" : "Persist"}</span>`;
+  b.classList.toggle("on", on && can); b.classList.toggle("off", !can);
+  b.setAttribute("aria-pressed", String(on && can));
+  b.setAttribute("aria-label", "Persistence mode");
+  b.title = !can ? "Persistence mode works with llama.cpp models like Qwen and Gemma" : on
+    ? "Persistence mode is on: Orbem decides by itself and keeps working until the task is done. Click to turn it off."
+    : "Persistence mode: Orbem decides by itself instead of asking, and keeps working until the task is done";
+}
+// the permission mode still decides what needs an OK, so say when it will stop for that
+function persistNote() {
+  const mode = state.settings.permission_mode || "manual", later = state.stream ? " It starts with your next message." : "";
+  if (mode === "plan") return "Persistence is on, but Plan mode only plans. Pick Auto beside it to have the work done." + later;
+  if (mode === "manual" || mode === "accept_edits") return `Persistence is on: Orbem won't ask you questions. ${mode === "manual" ? "Manual still asks before edits and commands" : "Accept edits still asks before commands"}. Pick Auto beside it for fewer stops.${later}`;
+  return "Persistence is on: Orbem decides by itself and works until the task is done. Press Stop at any time." + later;
+}
+async function setPersist(on) {
+  if (on && !agentModel()) return showNote("Persistence mode works with llama.cpp models like Qwen and Gemma. Switch the model first.", true);
+  await saveSettings({ persist: on }).catch(() => {});
+  renderPersistBtn();
+  showNote(on ? persistNote() : "Persistence is off: Orbem may ask you when a decision is yours.");
+}
+$("#persist-btn").addEventListener("click", () => setPersist(!state.settings.persist));
+
 // ---- PC control: the model opens apps, clicks and types on this PC (src-tauri/src/pc.rs)
 function renderPcBtn() {
   const b = $("#pc-btn"), on = !!state.settings.pc_control, can = agentModel();
@@ -1218,7 +1246,7 @@ function askCard(t) {
   const a = t.args || {};
   if (t.status !== "waiting") {
     const said = /^The user answered: ([\s\S]*)$/.exec(t.result || "");
-    return `<div class="ask-card answered"><b>${esc(a.question || "")}</b><span>${said ? esc(said[1]) : "Skipped"}</span></div>`;
+    return `<div class="ask-card answered"><b>${esc(a.question || "")}</b><span>${said ? esc(said[1]) : /^Not asked/.test(t.result || "") ? "Not asked: persistence mode is on" : "Skipped"}</span></div>`;
   }
   const opts = (Array.isArray(a.options) ? a.options : []).slice(0, 6);
   return `<div class="ask-card" data-ask="${esc(t.id)}"><b>${esc(a.question || "")}</b>
@@ -2446,7 +2474,7 @@ async function renderSettingsSection() {
         limitInput("gguf_code_tokens", "Code tokens per round", 256, 131072)) +
       srow("Code tool calls per round", "A third identical call within the recent tool history still stops the loop.",
         limitInput("gguf_code_tool_limit", "Code tool calls per round", 1, 256)) +
-      srow("Automatic Code continuations", "Allow 0–4 extra rounds when tools make progress. Each round adds the budgets above. Set 0 to keep a single round.",
+      srow("Automatic Code continuations", "Allow 0–4 extra rounds when tools make progress. Each round adds the budgets above. Set 0 to keep a single round. Persistence mode allows up to 24.",
         limitInput("gguf_code_continuations", "Automatic Code continuations", 0, 4)) +
       srow("GGUF Chat tokens per reply", "Shared across the answer, thinking, tool instructions and helpers.",
         limitInput("gguf_reply_tokens", "GGUF tokens per reply", 256, 131072)) +
@@ -2514,6 +2542,7 @@ async function renderSettingsSection() {
     const now = state.settings, rules = Object.entries(now.allow_rules || {}), checks = Object.entries(now.check_commands || {});
     const shown = (r) => r === "file changes" ? "Create and edit files" : r.startsWith("mcp__") ? `Connector: ${r.slice(5).replace("__", " · ")}` : r.replace(/ \*$/, " …");
     html = head("Permissions & checks", "What Orbem Code may do without asking, folder by folder, and the command it runs after changing files.") +
+      srow("Persistence mode", "Orbem decides by itself instead of asking you, and keeps working until the task is done. Your permission mode still applies: Manual asks before edits and commands, Auto rarely does.", sw("persist", !!now.persist)) +
       "<h3>Always allowed</h3>" + (rules.length ? rules.map(([f, list]) => list.map((r) =>
         srow(esc(shown(r)), esc(f), `<button class="ghost" data-rmrule="${esc(r)}" data-folder="${esc(f)}">Remove</button>`)).join("")).join("")
         : srow("Nothing yet", "Click “Always allow” on an approval to add something here. Dangerous commands can't be added.", "")) +

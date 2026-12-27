@@ -100,9 +100,14 @@ fails with a clear message.
 - **Talk to it while it works** (llama.cpp models): Enter sends a message into the running reply. It stops thinking or writing,
   answers or changes course, then carries on; a running command finishes first. Alt+Enter waits until the reply is done.
   The status line says what it is doing in at most 10 words.
-- **Loops are stopped** (llama.cpp models): when the model keeps writing the same thoughts, in its answer, its thinking or a
-  file, Orbem stops it, removes the repeats and has it check something concrete with more varied word choice. After four
-  loops in one reply it stops and tells you what it knows and what it needs.
+- **Persistence mode** (llama.cpp models): **Persist** beside the permission mode. Orbem decides by itself instead of asking you,
+  compares its work with your request before it stops, and gets up to 24 extra rounds, each only after the last one got
+  something done. When it goes in circles it tries another approach, twice, before it gives up. Your permission mode still
+  applies, so Manual keeps asking before edits and commands. Plan mode still waits for you.
+- **Loops are stopped** (llama.cpp models): when the model keeps writing the same thoughts, also in slightly other words, in its
+  answer, its thinking or a file, Orbem stops it, removes the repeats and has it check something concrete with more varied
+  word choice. A line it already wrote before an earlier step isn't shown again. Steps that bring nothing new and failures
+  that stay the same count as loops too. After four loops in one reply it stops and tells you what it knows and what it needs.
 - **GPU, CPU & RAM** (llama.cpp models, in Settings): run a model on the GPU, the CPU or both, or choose its GPU layers yourself.
   - Limit its GPU memory and RAM, and set CPU threads and priority. A model that needs more RAM than the limit isn't loaded.
   - Bars show what is in use now and what the loaded model takes. **Unload model** gives the memory back. **Reset** returns to

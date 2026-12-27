@@ -26,6 +26,10 @@ use std::time::{Duration, Instant};
 
 pub const MODES: &[&str] = &["manual", "accept_edits", "plan", "auto", "bypass"];
 const MAX_STEPS: usize = 120;
+/// Persistence mode: steps in one reply, extra rounds of the token and tool budgets, and fresh starts after going in circles.
+const PERSIST_STEPS: usize = 600;
+pub const PERSIST_ROUNDS: u32 = 24;
+const RESTARTS: u32 = 2;
 const MAX_SUB_STEPS: usize = 30;
 const MAX_RESULT: usize = 24_000;
 
@@ -37,6 +41,8 @@ pub struct Ctx {
     pub roots: Vec<PathBuf>,
     pub mode: String,
     pub ultracode: bool,
+    /// persistence mode: decide instead of asking, and don't stop before the task is done
+    pub persist: bool,
     /// where this reply keeps the originals of files it changes (for "Undo changes"); None = no undo
     pub checkpoint: Option<PathBuf>,
     /// Deep Research: helpers only search and read the web
@@ -303,6 +309,12 @@ pub fn toolchain_notes() -> &'static str {
     })
 }
 
+const PERSIST_PROMPT: &str = "\n\nPERSISTENCE MODE: the user is away and wants the whole task done without questions. Never ask which option they \
+prefer, whether to go on, or for more details. Decide yourself: take the most sensible option, prefer what is easy to undo, say your choice in \
+one line, and go on. When something fails, find the cause and try another way. Don't stop at a plan, a first version or a list of next steps. \
+Stay within what was asked: this is no permission to delete, publish, send or buy anything they did not ask for. If one part truly needs them (a \
+sign-in, a payment), do everything else first and mention it at the end.";
+
 pub fn system_prompt(ctx: &Ctx, sub: bool) -> String {
     let mut p = format!(
         "You are an autonomous coding agent working on the user's computer with tools. Working folder: {}. The \
@@ -312,14 +324,15 @@ pub fn system_prompt(ctx: &Ctx, sub: bool) -> String {
          going step after step until the task is really done. Never answer with code for the user to save, scripts \
          for them to run, or editor steps for them to click when a tool can do it. Start by looking at the working \
          folder (list_files). For a big task, plan in a few lines, then build it piece by piece; it's fine to take many \
-         steps. Read files before changing them and prefer edit_file for small changes. Only ask the user for things \
-         you truly cannot do (sign-ins, purchases, decisions only they can make).\n\
+         steps. Read files before changing them and prefer edit_file for small changes.{}\n\
          For work with several steps, keep a task list with update_tasks. Start servers and watchers with run_command and \
-         background true. If a decision only the user can make would change the result, use ask_user.\n\
+         background true.{}\n\
          When you finish, tell the user briefly what you did and how to run it. To build a website, write index.html \
          (plus CSS and JS files) in the working folder: the user watches it live in a preview panel.{}",
         ctx.dir.display(),
         if cfg!(windows) { "Windows; commands run in PowerShell" } else { "Linux; commands run in PowerShell 7 (pwsh), where Linux programs work too" },
+        if ctx.persist { "" } else { " Only ask the user for things you truly cannot do (sign-ins, purchases, decisions only they can make)." },
+        if ctx.persist { "" } else { " If a decision only the user can make would change the result, use ask_user." },
         toolchain_notes()
     );
     match ctx.mode.as_str() {
@@ -328,6 +341,9 @@ pub fn system_prompt(ctx: &Ctx, sub: bool) -> String {
              then present a clear step-by-step plan and wait for the user to approve it."),
         "manual" => p.push_str("\n\nThe user approves each edit and command, so explain briefly why you need it."),
         _ => {}
+    }
+    if ctx.persist && ctx.mode != "plan" {
+        p.push_str(PERSIST_PROMPT);
     }
     if ctx.ultracode && !sub {
         p.push_str(
@@ -520,7 +536,8 @@ pub fn brief(text: &str) -> String {
 }
 
 const NARRATE: &str = "Before every tool call, write one line of at most 10 words that says what you are doing, for example: \
-Checking how the login works before changing it. No longer explanations while you work: save them for your final answer.";
+Checking how the login works before changing it. Never write a line you already wrote: if the call belongs to the same step, make it without \
+a line. No longer explanations while you work: save them for your final answer.";
 
 fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<Answer>>> {
     static P: OnceLock<Mutex<HashMap<String, mpsc::Sender<Answer>>>> = OnceLock::new();
@@ -923,6 +940,8 @@ pub struct Run<'a> {
     /// times it went round in circles in this reply (see repeat.rs), and good steps since
     pub loops: u32,
     pub smooth: u32,
+    /// persistence mode: how often it was sent off with another approach
+    pub restarts: u32,
     /// next step: more varied word choice, and no thinking if that is where it got stuck
     pub shake: bool,
     pub no_think: bool,
@@ -1219,9 +1238,11 @@ impl Run<'_> {
             received?;
         }
         // back on track: normal settings again, and old loops are forgiven after a while
-        self.shake = false;
-        self.no_think = false;
         self.smooth += 1;
+        if self.smooth >= 2 {
+            self.shake = false; // one good step is not out of the rut yet
+        }
+        self.no_think = false;
         if self.smooth >= 6 && self.loops < crate::repeat::MOST {
             self.loops = 0;
         }
@@ -1285,6 +1306,24 @@ impl Run<'_> {
         Ok(step)
     }
 
+    /// Persistence mode doesn't give up at the first dead end: true when it gets another start.
+    fn another_way(&mut self) -> bool {
+        if !self.ctx.persist || self.restarts >= RESTARTS {
+            return false;
+        }
+        self.restarts += 1;
+        self.loops = 0;
+        self.smooth = 0;
+        self.shake = true;
+        self.calls.forgive();
+        true
+    }
+
+    /// Take text back that the chat already shows (the newest `len` bytes).
+    fn unsay(&self, len: usize) {
+        self.emit(json!({"ev": "trim", "id": self.gen_id, "cut": len}));
+    }
+
     fn guarded_call(&mut self, id: &str, name: &str, args: &str, parent: Option<&str>) -> Result<String, String> {
         if self.cancel.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -1294,7 +1333,8 @@ impl Run<'_> {
         if let Err(skip) = self.calls.admit(name, &input, self.work.limits(self.s).1) {
             // Always pair each requested call with a result. A skipped request
             // must never reach the permission dialog or the tool executor.
-            self.closing |= skip != crate::turn::Skip::Repeat;
+            let again = skip == crate::turn::Skip::Loop && self.another_way();
+            self.closing |= skip != crate::turn::Skip::Repeat && !again;
             self.progress(if self.closing { "Wrapping up" } else { "Skipped a duplicate request" }, 0, 0, 0.0);
             self.tool_event(json!({"id":id, "name":name, "args":input, "parent":parent,
                 "status":"skipped", "result":skip.message()}));
@@ -1350,6 +1390,11 @@ impl Run<'_> {
             };
             self.tool_event(with(status, Some(&text)));
             return text;
+        }
+        if name == "ask_user" && self.ctx.persist && self.ctx.mode != "plan" {
+            let text = "Not asked: persistence mode is on. Choose the most sensible option yourself, say which one in one line, and go on.";
+            self.tool_event(with("skipped", Some(text)));
+            return text.into();
         }
         if name == "ask_user" {
             self.tool_event(with("waiting", None));
@@ -1685,6 +1730,9 @@ pub fn prepare(ctx: &Ctx, msgs: &mut Vec<Value>, kind: Tools) -> Vec<Value> {
         }
         _ => tool_specs(ctx.ultracode, true),
     };
+    if ctx.persist && ctx.mode != "plan" {
+        tools.retain(|t| t["function"]["name"] != "ask_user");
+    }
     if ctx.memory && kind != Tools::Research {
         tools.push(memory_tool_spec());
     }
@@ -1716,6 +1764,27 @@ const KEEP_WORKING: &str = "Don't hand this back to me: you have tools and full 
 yourself now. Look at the folder, create and edit the files with write_file and edit_file, run the commands (installs, \
 builds, tests) with run_command, check the results, fix any errors, and keep going until the task is actually done. Only \
 stop to ask me about something you truly cannot do yourself (a sign-in, a purchase, a decision only I can make).";
+
+const DECIDE: &str = "Persistence mode: I'm away, so nobody answers questions. Decide yourself: take the most sensible option that is easy to undo, \
+say which one in one line, and carry on with your tools until the whole task is done. Don't delete, publish, send or buy anything I didn't ask for. \
+If everything I asked for is already done and checked, reply with only the word DONE.";
+const COMPARE: &str = "Persistence mode: before you stop, compare the result with everything I asked for, point by point. If something is missing, \
+untested or failing, do it now with your tools. If everything is done and checked, reply with only the word DONE.";
+
+/// The answer to DECIDE or COMPARE that means "nothing left to do".
+fn says_done(text: &str) -> bool {
+    let p = crate::repeat::plain(text);
+    p.ends_with("done") && p.split(' ').count() <= 4
+}
+
+/// The reply leaves a decision to the user, or waits for them.
+pub fn asks_back(text: &str) -> bool {
+    let t = text.trim_end().to_lowercase().replace('’', "'");
+    let end: String = { let v: Vec<char> = t.chars().rev().take(400).collect(); v.into_iter().rev().collect() };
+    const WAITS: [&str; 16] = ["let me know", "would you like", "do you want", "should i ", "shall i ", "want me to", "if you'd like", "if you want me",
+        "please confirm", "waiting for your", "which would you", "which option", "which one would", "please provide", "could you ", "tell me which"];
+    end.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '?').ends_with('?') || WAITS.iter().any(|w| end.contains(w))
+}
 
 const KEEP_WORKING_PC: &str = "If I asked you to do this on my PC, don't explain how: do it yourself now with the pc_ tools, \
 step by step, and check each step. If I only asked a question, just say you are done.";
@@ -1798,8 +1867,14 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
     let (mut checks, mut reminded, mut compactions) = (0, false, 0);
     // after a message mid-work: the task may still need finishing; and whether the user said stop
     let (mut carry_on, mut stop) = (false, false);
-    let mut said: Vec<String> = vec![];   // what it announced before each round of tool calls
-    for _ in 0..MAX_STEPS {
+    let mut said = crate::repeat::Said::default(); // what it wrote before each round of tool calls
+    let mut rounds = crate::repeat::Rounds::default();
+    let persist = run.ctx.persist && run.ctx.mode != "plan" && (kind == Tools::Code || (kind == Tools::Chat && run.ctx.pc.is_some()));
+    // persistence mode: the answer it was sent back from, times in a row, and work done when it was last told to compare
+    let (mut sent_back, mut in_a_row, mut compared, mut compared_at): (Option<String>, u32, u32, u32) = (None, 0, 0, 0);
+    let mut told = false;
+    let most_steps = if persist { PERSIST_STEPS } else { MAX_STEPS };
+    for _ in 0..most_steps {
         if run.cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -1827,7 +1902,7 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
         if let Some(request) = &request {
             run.compact_active(&mut msgs, request, &tools)?;
         }
-        let step = run.stream(&msgs, &tools, &mut |r, t| r.emit(json!({"ev": "token", "id": gid, "text": t})), true)?;
+        let mut step = run.stream(&msgs, &tools, &mut |r, t| r.emit(json!({"ev": "token", "id": gid, "text": t})), true)?;
         if !step.text.trim().is_empty() {
             run.answer = step.text.clone();
         }
@@ -1838,12 +1913,21 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             if run.closing {
                 return Ok(()); // even the closing words went in circles: what is there has to do
             }
-            if !step.text.trim().is_empty() {
+            // each new try likes to start with the same words: show and keep them once
+            if said.again(&step.text) > 0 {
+                run.unsay(step.text.len());
+            } else if !step.text.trim().is_empty() {
                 msgs.push(json!({"role": "assistant", "content": step.text}));
             }
-            let last = run.loops >= crate::repeat::MOST;
+            let most = run.loops >= crate::repeat::MOST;
+            if most && run.another_way() {
+                push_user(&mut msgs, crate::repeat::RESTART.into());
+                continue;
+            }
+            let last = most;
             run.closing |= last;
-            run.emit(json!({"ev": "token", "id": gid, "text": if last { "\n\n_(Orbem: still going in circles, so it's stopping to tell you where it stands.)_\n\n" }
+            let quiet = std::mem::replace(&mut told, true) && !last; // one remark is enough
+            run.emit(json!({"ev": "token", "id": gid, "text": if quiet { "" } else if last { "\n\n_(Orbem: still going in circles, so it's stopping to tell you where it stands.)_\n\n" }
                 else { "\n\n_(Orbem: it was repeating itself, so it's trying something else.)_\n\n" }}));
             push_user(&mut msgs, if last { crate::repeat::GIVE_UP } else { crate::repeat::nudge(run.loops, !tools.is_empty()) }.into());
             continue;
@@ -1873,6 +1957,13 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
             continue;
         }
         if step.calls.is_empty() {
+            // the answer to being sent back: "DONE", or the same words again, is not worth showing
+            let sent = sent_back.take();
+            let repeated = said.again(&step.text) > 0;
+            if let Some(first) = sent.as_ref().filter(|_| repeated || says_done(&step.text)) {
+                run.unsay(step.text.len());
+                run.answer = first.clone();
+            }
             if !run.closing && has_notes(run.gen_id) {
                 msgs.push(json!({"role": "assistant", "content": step.text}));
                 continue;
@@ -1925,26 +2016,69 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
                     are done already, update the list. If one can't be done, say why.", run.plan.text())}));
                 continue;
             }
+            if persist && !run.closing && run.calls.count < run.work.limits(run.s).1 {
+                let asks = asks_back(&step.text) && (used_tools || run.asked.split_whitespace().count() >= 4);
+                if sent.is_some() && (repeated || !asks) {
+                    return Ok(()); // it had its chance to go on: this is the end
+                }
+                let compare = !asks && run.work.completed > compared_at && compared < 3;
+                if (asks && in_a_row < 3) || compare {
+                    in_a_row += 1;
+                    compared += compare as u32;
+                    compared_at = run.work.completed;
+                    run.emit(json!({"ev": "token", "id": run.gen_id, "text": "\n\n"}));
+                    msgs.push(json!({"role": "assistant", "content": step.text}));
+                    push_user(&mut msgs, if asks { DECIDE } else { COMPARE }.into());
+                    sent_back = Some(step.text);
+                    continue;
+                }
+            }
             return Ok(());
         }
         used_tools = true;
         carry_on = false;
+        sent_back = None;
+        in_a_row = 0;
         run.note = brief(&step.text);
         run.extend_if_needed(step.calls.len());
+        // the same announcement as before: the tool card says enough, and a model copies what it reads
+        let announced = said.again(&step.text);
+        if announced > 0 {
+            run.unsay(step.text.len());
+            step.text.clear();
+        }
         push_step(&mut msgs, &step);
+        let mut results = vec![];
         for (id, name, args) in &step.calls {
             let r = run.guarded_call(id, name, args, None)?;
             msgs.push(json!({"role": "tool", "tool_call_id": id, "content": r}));
+            results.push((name.as_str(), args.as_str(), r));
         }
         if step.cut {
             say_cut(&mut msgs, step.calls.len());
         }
-        // circles across steps: the same announcement again and again, each time with another tool call
-        let words = crate::repeat::plain(&step.text);
-        if words.split(' ').count() >= 5 {
-            let times = 1 + said.iter().rev().take(12).filter(|s| **s == words).count();
-            said.push(words);
-            if times >= 4 {
+        // circles across steps: nothing new comes in, or the same failure again and again
+        let seen: Vec<(&str, &str, &str)> = results.iter().map(|(n, a, r)| (*n, *a, r.as_str())).collect();
+        if let Some(rut) = rounds.step(&seen, announced).filter(|_| !run.closing) {
+            use crate::repeat::{Rut, GIVE_UP, IDLE, MOST, RESTART, SAME_ERROR};
+            run.engine.log_line(&format!("[orbem] the last steps went in circles: {rut:?}"));
+            run.loops += 1;
+            run.smooth = 0;
+            run.shake = true;
+            if matches!(rut, Rut::Same(n) if n >= 12) {
+                run.loops = MOST;
+            }
+            let tell = if run.loops < MOST { if rut == Rut::Idle { IDLE } else { SAME_ERROR } }
+                else if run.another_way() { RESTART }
+                else {
+                    run.closing = true;
+                    run.emit(json!({"ev": "token", "id": run.gen_id, "text": "\n\n_(Orbem: still going in circles, so it's stopping to tell you where it stands.)_\n\n"}));
+                    GIVE_UP
+                };
+            push_user(&mut msgs, tell.into());
+        } else if announced >= 3 {
+            let times = announced + 1;
+            {
                 run.shake = true;
                 if let Some(m) = msgs.last_mut().filter(|m| m["role"] == "tool") {
                     m["content"] = json!(format!("{}\n\n[You have announced the same step {times} times. If each one brought something new, go on. If not, this \
@@ -1962,7 +2096,7 @@ pub fn run_reply(run: &mut Run, mut msgs: Vec<Value>, kind: Tools) -> Result<(),
         }
         push_shots(&mut msgs, std::mem::take(&mut run.shots));
     }
-    run.emit(json!({"ev": "token", "id": run.gen_id, "text": format!("\n\n_(Stopped after {MAX_STEPS} steps: say \"continue\" to keep going.)_")}));
+    run.emit(json!({"ev": "token", "id": run.gen_id, "text": format!("\n\n_(Stopped after {most_steps} steps: say \"continue\" to keep going.)_")}));
     Ok(())
 }
 
@@ -2040,6 +2174,32 @@ mod tests {
     }
 
     #[test]
+    fn persistence_mode_decides_instead_of_asking() {
+        for t in ["I fixed the login. Would you like me to add tests as well?", "There are two ways.\n\nWhich one do you prefer? 🙂",
+            "The first part works. Let me know if I should go on with the rest.", "Should I use Postgres or SQLite? I'll wait for your answer."] {
+            assert!(asks_back(t), "{t}");
+        }
+        for t in ["Done: the site is in index.html. Open it in your browser.", "Why did it fail? The port was taken, so I changed it to 8081 and it runs."] {
+            assert!(!asks_back(t), "{t}");
+        }
+        assert!(says_done("DONE") && says_done("**DONE.**") && says_done("Everything is done") && !says_done("Not everything works yet"));
+        let names = |t: &[Value]| t.iter().map(|x| x["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let mut c = ctx(Path::new("."));
+        assert!(names(&prepare(&c, &mut vec![], Tools::Code)).contains(&"ask_user".to_string()));
+        assert!(system_prompt(&c, false).contains("use ask_user") && !system_prompt(&c, false).contains("PERSISTENCE"));
+        c.persist = true;
+        let mut m = vec![];
+        assert!(!names(&prepare(&c, &mut m, Tools::Code)).contains(&"ask_user".to_string()));
+        let sys = m[0]["content"].as_str().unwrap();
+        assert!(sys.contains("PERSISTENCE MODE") && !sys.contains("ask_user"));
+        // a plan is there to be approved
+        c.mode = "plan".into();
+        assert!(names(&prepare(&c, &mut vec![], Tools::Code)).contains(&"ask_user".to_string()) && !system_prompt(&c, false).contains("PERSISTENCE"));
+        // it doesn't widen what may run without approval
+        assert_eq!(decide("auto", "run_command", &json!({"command": "npm install left-pad"})), Decision::Ask);
+    }
+
+    #[test]
     fn undo_restores_edited_and_removes_created() {
         let d = std::env::temp_dir().join(format!("orbem-ckpt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
@@ -2104,7 +2264,7 @@ mod tests {
     }
 
     fn ctx(dir: &Path) -> Ctx {
-        Ctx { dir: dir.to_path_buf(), roots: vec![dir.to_path_buf()], mode: "auto".into(), ultracode: false, checkpoint: Some(dir.join(".ckpt")), research: false, memory: false, docs: vec![], pc: None, web: true, book: None }
+        Ctx { dir: dir.to_path_buf(), roots: vec![dir.to_path_buf()], mode: "auto".into(), ultracode: false, persist: false, checkpoint: Some(dir.join(".ckpt")), research: false, memory: false, docs: vec![], pc: None, web: true, book: None }
     }
 
     #[test]

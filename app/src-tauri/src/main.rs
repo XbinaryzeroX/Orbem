@@ -351,7 +351,7 @@ fn build_history(db: &Db, conversation_id: &str, s: &Settings) -> R<Vec<Value>> 
                 continue;
             }
         }
-        let text = model_content(&m);
+        let text = if m.role == "assistant" { repeat::without_notices(&model_content(&m)) } else { model_content(&m) };
         let images: Vec<(String, String)> = m.meta.get("attachments").and_then(|a| a.as_array()).map(|atts| {
             atts.iter()
                 .filter_map(|a| Some((a["name"].as_str().unwrap_or("image").to_string(), a.get("image")?.as_str()?.to_string())))
@@ -499,7 +499,7 @@ async fn compact_chat(app: &AppHandle, conversation_id: String, focus: Option<St
     let tools_on = conversation_mode(&state.engine, &conversation_id) == "code";
     let (dir, roots) = agent_folder(&state.engine, &conversation_id);
     let book = (tools_on && s.work_log).then(|| worklog::Book::new(worklog_dir(&state), dir.clone(), &conversation_id, ""));
-    let actx = agent::Ctx { book, dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on, checkpoint: None, research: false, memory: s.memory,
+    let actx = agent::Ctx { book, dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on, persist: s.persist, checkpoint: None, research: false, memory: s.memory,
         docs: conversation_documents(&state.engine, &conversation_id), pc: pc_control(&s), web: s.web_search };
     let kind = if tools_on { agent::Tools::Code } else if s.web_search || s.pc_control { agent::Tools::Chat } else { agent::Tools::None };
     let tools = agent::prepare(&actx, &mut msgs, kind);
@@ -555,6 +555,8 @@ fn replay_agent_steps(content: &str, tools: &[Value]) -> Vec<Value> {
     let units: Vec<u16> = content.encode_utf16().collect();
     let top: Vec<&Value> = tools.iter().filter(|c| c["parent"].is_null()).collect();
     let (mut out, mut pos, mut i) = (vec![], 0usize, 0usize);
+    // what it said again and again is not repeated here: a model copies its own habits
+    let mut said = repeat::Said::default();
     let off = |c: &Value, pos: usize| (c["offset"].as_u64().unwrap_or(0) as usize).clamp(pos, units.len());
     while i < top.len() {
         let at = off(top[i], pos);
@@ -575,13 +577,17 @@ fn replay_agent_steps(content: &str, tools: &[Value]) -> Vec<Value> {
         }
         let calls: Vec<Value> = group.iter().map(|c| json!({"id": c["id"], "type": "function",
             "function": {"name": c["name"], "arguments": c["args"].to_string()}})).collect();
-        out.push(json!({"role": "assistant", "content": String::from_utf16_lossy(&units[pos..at]), "tool_calls": calls}));
+        let mut text = repeat::without_notices(&String::from_utf16_lossy(&units[pos..at]));
+        if said.again(&text) > 0 {
+            text.clear();
+        }
+        out.push(json!({"role": "assistant", "content": text, "tool_calls": calls}));
         for c in &group {
             out.push(json!({"role": "tool", "tool_call_id": c["id"], "content": c["result"].as_str().unwrap_or("(no result)")}));
         }
         pos = at;
     }
-    out.push(json!({"role": "assistant", "content": String::from_utf16_lossy(&units[pos..])}));
+    out.push(json!({"role": "assistant", "content": repeat::without_notices(&String::from_utf16_lossy(&units[pos..]))}));
     out
 }
 
@@ -1185,6 +1191,10 @@ fn gen_settings(s: &Settings, hist: &[Value], mode: &str) -> Settings {
     if s.model_choice == "gguf" && mode == "code" {
         g.gguf_reply_tokens = s.gguf_code_tokens;
         g.gguf_tool_limit = s.gguf_code_tool_limit;
+        if s.persist {
+            // more rounds, each only after the last one got something done
+            g.gguf_code_continuations = agent::PERSIST_ROUNDS;
+        }
     }
     if building {
         if g.effort == "low" {

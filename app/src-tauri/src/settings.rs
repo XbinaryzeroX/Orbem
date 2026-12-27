@@ -78,6 +78,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// What the agent may do on its own (llama.cpp models): manual | accept_edits | plan | auto | bypass
     pub permission_mode: String,
+    /// persistence mode: the agent decides by itself instead of asking, and works until the task is done
+    pub persist: bool,
     /// deepest thinking + helper agents (spawn_subagent)
     pub ultracode: bool,
     /// speculative decoding with the model's small helper (DFlash/MTP): same answers, faster
@@ -201,6 +203,7 @@ impl Default for Settings {
             work_log: true,
             check_updates: true,
             permission_mode: "manual".into(),
+            persist: false,
             ultracode: false,
             fast_mode: false,
             diffusion_path: String::new(),

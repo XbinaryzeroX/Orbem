@@ -882,7 +882,7 @@ body::before { display: none; }
 .model-loading .ars, .msg .body .ars { --ars-base: .4; --ars-wave: 1; }
 
 /* ---- Orbem Chat / Orbem Code pages ---- */
-body[data-page=chat]:not([data-pc=on]) #perm-btn, body[data-page=chat] #project-btn { display: none !important; }
+body[data-page=chat]:not([data-pc=on]) #perm-btn, body[data-page=chat]:not([data-pc=on]) #persist-btn, body[data-page=chat] #project-btn { display: none !important; }
 .proj-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; margin-top: 4px; border-radius: 9px; font-size: 13.5px; color: var(--text); cursor: pointer; text-align: left; }
 .proj-row:hover, .proj-row.sel { background: var(--hover); }
 .proj-row svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
@@ -1117,6 +1117,8 @@ dialog[open]::backdrop { animation: fade-in .3s var(--ease-out-soft); }
 .pc-btn.on span, .pc-btn.on svg { color: #f59e0b; }
 .pc-btn.on span { font-weight: 600; }
 .pc-btn.off { opacity: .5; }
+#persist-btn.on { background: var(--hover); }
+#persist-btn.on span, #persist-btn.on svg { color: var(--text); }
 
 /* Linux often draws this on the CPU: skip the glass blur, which makes scrolling and typing stutter */
 html[data-platform=linux] *, html[data-platform=linux] *::backdrop { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
@@ -1272,7 +1274,7 @@ html[data-platform=linux][data-theme=light] :is(.popover, .menu, .menu-tip, dial
   #model-btn .dim { display: none; }
 }
 @container (max-width: 540px) {
-  #pc-btn span, #effort-btn .dim { display: none; }
+  #pc-btn span, #persist-btn span, #effort-btn .dim { display: none; }
   .composer-row .model-btn { padding-inline: 7px; }
 }
 
