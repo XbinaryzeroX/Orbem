@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod assistant;
 mod browser;
 mod compact;
 mod db;
@@ -13,6 +14,7 @@ mod inference;
 mod llama;
 mod markdown;
 mod models;
+mod mypc;
 mod plugins;
 mod repeat;
 mod settings;
@@ -1397,7 +1399,7 @@ struct SaveResult {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> R<SaveResult> {
+fn save_settings(app: AppHandle, state: State<'_, AppState>, mut settings: Settings) -> R<SaveResult> {
     {
         // the page's copy can be older than a rule the user just allowed during a reply
         let now = state.settings.lock().unwrap();
@@ -1408,6 +1410,10 @@ fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> R<SaveRe
     std::fs::create_dir_all(settings.workspace_dir.trim()).map_err(|e| format!("could not create the projects folder: {e}"))?;
     let old = state.settings.lock().unwrap().clone();
     let reload = old.model_key() != settings.model_key();
+    let assistant = (old.assistant, &old.assistant_model, old.assistant_on_cpu) != (settings.assistant, &settings.assistant_model, settings.assistant_on_cpu);
+    if assistant && settings.assistant && state.engine.active_conversation().is_some() {
+        return Err("wait for this reply to finish, because the big model has to make room for the assistant".into());
+    }
     if reload && (state.engine.active_conversation().is_some() || state.compact_cancel.lock().unwrap().is_some()) {
         return Err("wait for this reply to finish or press Stop before reloading the model".into());
     }
@@ -1415,8 +1421,10 @@ fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> R<SaveRe
     *state.settings.lock().unwrap() = settings.clone();
     if reload {
         let engine = state.engine.clone();
+        let settings = settings.clone();
         std::thread::spawn(move || engine.start(&settings));
     }
+    assistant::changed(&app, &state.engine, &old, &settings);
     Ok(SaveResult { reloaded: reload })
 }
 
@@ -2189,7 +2197,11 @@ fn main() {
             rescan_plugins(&state);
             apply_backdrop(app.handle(), &settings.backdrop);
             app.manage(state);
-            std::thread::spawn(move || engine.start(&settings));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                assistant::at_start(&handle, &settings); // first, so the big model takes the room that is left
+                engine.start(&settings);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2309,6 +2321,13 @@ fn main() {
             add_memory,
             delete_memory,
             clear_memories,
+            assistant::assistant_status,
+            assistant::assistant_toggle,
+            assistant::assistant_hide,
+            assistant::assistant_size,
+            assistant::assistant_new,
+            assistant::assistant_stop,
+            assistant::assistant_ask,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app");
@@ -2319,6 +2338,9 @@ fn main() {
             if label == "main" {
                 if let Some(bar) = handle.get_webview_window("pcbar") {
                     let _ = bar.close(); // or the app would stay open for it
+                }
+                if let Some(bar) = handle.get_webview_window("assist") {
+                    let _ = bar.close();
                 }
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_secs(12));
@@ -2332,6 +2354,7 @@ fn main() {
             for t in st.terminals.lock().unwrap().values() {
                 let _ = t.kill();
             }
+            assistant::stop();
             st.engine.stop_process("app closed");
             docs::stop_embedder();
             voice::stop_setup();

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "assist",
+  "description": "The PC assistant's bar: it only listens for events and can be dragged.",
+  "webviews": ["assist"],
+  "permissions": ["core:event:default", "core:window:allow-start-dragging"]
+}

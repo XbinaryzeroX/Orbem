@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Orbem PC assistant</title><link rel="stylesheet" href="assist.css"></head>
+<body>
+<main id="bar">
+  <section id="talk" aria-live="polite" hidden></section>
+  <section id="ask" hidden><p id="ask-text"></p><div><button id="no" class="quiet">No</button><button id="yes" class="solid">Allow</button></div></section>
+  <form id="row">
+    <button type="button" id="new" class="ic" title="New conversation (Ctrl+N)" aria-label="New conversation"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <textarea id="text" rows="1" placeholder="Ask about this PC, or tell me what to do" aria-label="Message"></textarea>
+    <button type="button" id="mic" class="ic" title="Talk" aria-label="Talk"><svg viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+    <button type="submit" id="send" title="Send (Enter)" aria-label="Send"><svg class="up" viewBox="0 0 24 24"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg><svg class="halt" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+  </form>
+</main>
+<script src="assist.js"></script>
+</body></html>

@@ -114,7 +114,7 @@ pub fn start(engine: &Arc<Engine>, s: &Settings) {
     }
     // GPU, CPU and RAM choices. Looking at the graphics cards takes a moment, so only when a setting needs it.
     let gpus = if crate::hardware::needs_gpus(s) { crate::hardware::gpus(&exe) } else { vec![] };
-    let plan = match crate::hardware::plan(s, &gpus, crate::hardware::model_mib(Path::new(&s.gguf_path)), crate::hardware::has_load_mode(&exe, s)) {
+    let plan = match crate::hardware::plan(&crate::hardware::beside_assistant(s, &exe), &gpus, crate::hardware::model_mib(Path::new(&s.gguf_path)), crate::hardware::has_load_mode(&exe, s)) {
         Ok(p) => p,
         Err(e) => return engine.set_error(e),
     };

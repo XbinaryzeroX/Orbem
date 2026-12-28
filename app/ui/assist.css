@@ -1,0 +1,39 @@
+/* The PC assistant's bar: the same black-and-white glass as Orbem's message box. */
+:root { --bg: rgba(22,22,22,.97); --edge: rgba(255,255,255,.16); --text: #f2f2f2; --muted: #a3a3a3; --hover: rgba(255,255,255,.08); --solid: #fff; --on-solid: #111; }
+[data-theme=light] { --bg: rgba(252,252,252,.98); --edge: rgba(0,0,0,.16); --text: #161616; --muted: #636363; --hover: rgba(0,0,0,.06); --solid: #111; --on-solid: #fff; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; color: var(--text); font: 14.5px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+body { display: flex; align-items: flex-end; padding: 4px; }
+button, textarea { font: inherit; color: inherit; border: 0; background: none; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--muted); outline-offset: 1px; }
+[hidden] { display: none !important; }
+svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+#bar { width: 100%; max-height: 100%; display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: 22px; corner-shape: squircle; background: var(--bg); overflow: hidden; }
+#talk { overflow-y: auto; padding: 14px 20px 4px; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+.me { margin: 0 0 8px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.me ~ .me { margin-top: 16px; }
+.it { margin: 0 0 8px; overflow-wrap: anywhere; }
+.it p { margin: 0 0 6px; } .it ul { margin: 0 0 6px; padding-left: 18px; }
+.it code { font: 13px "Cascadia Mono", Consolas, monospace; }
+.step { display: flex; align-items: center; gap: 9px; margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.step i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.step span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.step.running i { animation: beat 1.2s ease-in-out infinite; }
+.step.error span::after { content: " (didn't work)"; } .step.denied span::after { content: " (not done)"; }
+.bad { margin: 0 0 8px; }
+#ask { display: flex; align-items: center; gap: 14px; margin: 6px 12px 2px; padding: 10px 10px 10px 14px; border: 1px solid var(--edge); border-radius: 14px; }
+#ask p { flex: 1; margin: 0; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; } #ask div { display: flex; gap: 6px; }
+.quiet, .solid { height: 32px; padding: 0 14px; border-radius: 10px; font-weight: 600; }
+.quiet:hover { background: var(--hover); } .solid { background: var(--solid); color: var(--on-solid); }
+#row { display: flex; align-items: flex-end; gap: 4px; padding: 11px 12px; margin: 0; flex: none; }
+#text { flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 6px; resize: none; outline: none; line-height: 22px; }
+#text::placeholder { color: var(--muted); }
+.ic { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 11px; color: var(--muted); }
+.ic:hover { background: var(--hover); color: var(--text); }
+#mic.on { background: var(--solid); color: var(--on-solid); }
+#send { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--solid); color: var(--on-solid); }
+#send .halt, .busy #send .up { display: none; } .busy #send .halt { display: block; fill: currentColor; }
+@keyframes beat { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .step.running i { animation: none; } }

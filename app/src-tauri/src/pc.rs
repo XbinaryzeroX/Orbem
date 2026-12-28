@@ -111,6 +111,10 @@ struct State {
     elements: Vec<Element>,
     /// screen area of the last screenshot
     shot: Option<RECT>,
+    /// the used window's program, title and the window it belongs to, as last seen
+    seen: (String, String, HWND),
+    /// the used window was closed: nothing is clicked or typed until another one is chosen
+    lost: bool,
 }
 
 type Job = Box<dyn FnOnce(&mut State) + Send>;
@@ -139,7 +143,7 @@ fn on_worker<T: Send + 'static>(secs: u64, f: impl FnOnce(&mut State) -> Result<
                     let _ = u2.SetConnectionTimeout(4_000);
                     let _ = u2.SetTransactionTimeout(8_000);
                 }
-                let mut st = State { uia, win: HWND::default(), wins: vec![], elements: vec![], shot: None };
+                let mut st = State { uia, win: HWND::default(), wins: vec![], elements: vec![], shot: None, seen: Default::default(), lost: false };
                 while let Ok(job) = jrx.recv() {
                     job(&mut st);
                 }
@@ -264,7 +268,11 @@ impl State {
                 if fg != self.win && usable(fg) && (pid_of(fg) == pid_of(self.win) || GetWindow(fg, GW_OWNER).is_ok_and(|o| o == self.win)) {
                     self.win = fg; // its dialog
                 }
+                self.lost = false;
                 return Ok(self.win);
+            }
+            if self.lost {
+                return Err("the window you were using is closed. If there is more to do, choose one with pc_windows and pc_look, or pc_open.".into());
             }
             if usable(fg) && !title_of(fg).is_empty() {
                 self.win = fg;
@@ -306,6 +314,7 @@ impl State {
         for &root in &roots {
             unsafe { self.read_tree(root, &mut lines, &mut texts) }.map_err(|e| format!("could not read the window: {}", e.message()))?;
         }
+        self.seen = (app_of(win), title_of(win), unsafe { GetWindow(win, GW_OWNER) }.unwrap_or_default());
         let mut out = format!("Window: \"{}\" ({})\n", title_of(win), app_of(win));
         if lines.is_empty() {
             out.push_str("(Windows can't list anything inside this window.)");
@@ -498,6 +507,23 @@ impl State {
             }
             last = now;
             std::thread::sleep(Duration::from_millis(250));
+        }
+        // The window is gone: go on in the one it belonged to, or another one of the same program. Never in whatever
+        // is in front now, because that is something the user has open.
+        let open = |h: HWND| unsafe { !h.is_invalid() && IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() } && !cloaked(h);
+        if !self.win.is_invalid() && !open(self.win) {
+            let (app, title, owner) = self.seen.clone();
+            let fg = unsafe { GetForegroundWindow() };
+            // Store apps all run in one frame program, so there the program says nothing
+            let same = !app.is_empty() && app != "applicationframehost.exe" && open(fg) && app_of(fg) == app;
+            if !open(owner) && !same {
+                self.win = HWND::default();
+                self.lost = true;
+                self.elements.clear();
+                self.shot = None;
+                return Ok(format!("{done}\n\nThe window \"{title}\" is closed now."));
+            }
+            self.win = if open(owner) { owner } else { fg };
         }
         Ok(match self.look() {
             Ok(v) => format!("{done}\n\n{v}"),
@@ -727,6 +753,41 @@ fn find_app<'a>(apps: &'a [(String, String)], name: &str) -> Option<&'a (String,
     let shortest = |f: &dyn Fn(&str) -> bool| apps.iter().filter(|(n, _)| f(&n.to_lowercase())).min_by_key(|(n, _)| n.len());
     shortest(&|n| n == q).or_else(|| shortest(&|n| n.starts_with(&q))).or_else(|| shortest(&|n| n.contains(&q)))
         .or_else(|| shortest(&|n| n.len() > 3 && q.contains(n)))
+}
+
+/// The names of the apps in the Start menu.
+pub fn app_names() -> &'static [String] {
+    static N: OnceLock<Vec<String>> = OnceLock::new();
+    N.get_or_init(|| start_apps().iter().map(|a| a.0.clone()).collect())
+}
+
+/// The window the user is in now becomes the current one ("this window"), unless it is Orbem's own.
+pub fn note_front() {
+    let _ = on_worker(5, |s| {
+        s.win = HWND::default();
+        s.lost = false;
+        let _ = s.current();
+        Ok(())
+    });
+}
+pub fn front_title() -> String {
+    on_worker(5, |s| Ok(if unsafe { IsWindow(Some(s.win)) }.as_bool() { title_of(s.win).chars().take(100).collect() } else { String::new() })).unwrap_or_default()
+}
+
+/// The sound volume of the standard output, 0 to 100.
+pub fn set_volume(percent: u32) -> Result<String, String> {
+    use windows::Win32::Media::Audio::{eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::CLSCTX_ALL;
+    on_worker(8, move |_| unsafe {
+        let set = || -> windows::core::Result<()> {
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let v: IAudioEndpointVolume = all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+            v.SetMasterVolumeLevelScalar(percent as f32 / 100.0, std::ptr::null())?;
+            v.SetMute(percent == 0, std::ptr::null())
+        };
+        set().map_err(|e| format!("Windows didn't change the volume: {}", e.message()))?;
+        Ok(format!("The volume is {percent}% now."))
+    })
 }
 
 fn open(target: &str) -> Result<String, String> {

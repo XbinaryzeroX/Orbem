@@ -829,6 +829,32 @@ function renderPcBtn() {
     ? "PC control is on: Orbem can open apps, click and type for you. Esc stops it. Click to turn it off."
     : "Let Orbem use this PC for you: open apps, click and type";
 }
+// ---- the PC assistant: its own small model in a bar (src-tauri/src/assistant.rs)
+async function setAssistant(on) {
+  if (on && await formDialog({ title: "Turn on the PC assistant?", ok: "Turn on", text:
+    `Press ${state.settings.assistant_keys} in any app to ask it something or have it do something on this PC.\n\n` +
+    "• It opens apps, clicks and types when you ask, without asking again for ordinary steps.\n" +
+    "• It always asks before buttons like Delete, Send, Buy or Install, and before sending messages.\n" +
+    "• It sees the names of your files. It reads what is inside only in folders you add.\n" +
+    "• Press Esc at any time, in any app, to stop it.\n\n" +
+    "It's a small model and makes mistakes, and text on a web page can try to mislead it. Keep an eye on it. The big model loads again to make room." }) === null) return;
+  await saveSettings({ assistant: on }).catch(() => {});
+}
+async function renderAssistantState(p) {
+  const el = $("#as-state"); if (!el) return;
+  const a = p || await invoke("assistant_status").catch(() => null); if (!a) return;
+  const what = { off: "Off", loading: "Loading…", ready: `Ready ${a.note}${a.model ? `, ${a.model}` : ""}`, error: a.note }[a.state] || "";
+  el.innerHTML = `${esc(what)}${a.keys_note && a.on ? `<br>${esc(a.keys_note)}` : ""}${a.state === "ready" ? ` <button class="ghost sm" id="as-try">Open it</button>` : ""}`;
+}
+// a bigger job from the assistant: a new chat here, sent right away
+async function takeOver({ task, kind }) {
+  setPage(kind === "code" ? "code" : "chat");
+  newChat(null);
+  ui.input.value = task;
+  autosize();
+  if (!state.stream) await send();
+}
+
 async function setPcControl(on) {
   if (on && !agentModel()) return showNote("PC control works with llama.cpp models like Qwen and Gemma. Switch the model first.", true);
   if (on && await formDialog({ title: "Let Orbem use this PC?", ok: "Turn on", text:
@@ -2422,7 +2448,7 @@ ui.pill.addEventListener("click", () => toggleStatusPanel());
 const SECTIONS = [
   { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" },
   { grp: "App" }, { id: "general", label: "General", icon: "gear" }, { id: "appearance", label: "Appearance", icon: "palette" },
-  { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
+  { id: "assistant", label: "PC assistant", icon: "bolt" }, { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
   { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" }, { id: "hardware", label: "GPU, CPU & RAM", icon: "chart" }, { id: "models", label: "Get models", icon: "plus" },
   { grp: "Data & Privacy" }, { id: "import", label: "Import", icon: "export" }, { id: "archived", label: "Archived chats", icon: "archive" },
   { id: "storage", label: "Device storage", icon: "folder" }, { id: "data", label: "Data controls", icon: "database" }, { id: "usage", label: "Usage", icon: "chart" },
@@ -2537,6 +2563,19 @@ async function renderSettingsSection() {
       srow("When a reply finishes", "Flash the taskbar button if the window isn't in front", sw("notify_on_done", s.notify_on_done !== false)) +
       srow("Play a sound", "A short chime with the notification", sw("notify_sound", !!s.notify_sound)) +
       srow("Test", "", `<button class="ghost" id="n-test">Send a test in 3 s</button>`);
+  } else if (sec === "assistant") {
+    html = head("PC assistant", "A small model of its own that you can call from any app. It knows what is on this PC, opens and clicks things for you, and runs only here.") +
+      (onLinux ? srow("Only on Windows for now", "The Ubuntu version doesn't have it yet.", "") :
+      srow("PC assistant", "Takes about 3 GB of your graphics card while it's on. A big model that doesn't fit on the card anyway gets slower.", `<button class="switch${s.assistant ? " on" : ""}" id="as-on" role="switch" aria-checked="${!!s.assistant}" aria-label="PC assistant"></button>`) +
+      srow("Status", "", `<span id="as-state" class="muted"></span>`) +
+      srow("Shortcut", "Opens and closes the bar from any app, while Orbem is open", `<select class="input" data-field="assistant_keys" aria-label="Shortcut">${["Ctrl+Shift+Space", "Alt+Space", "Ctrl+Alt+Space", "Ctrl+Alt+O", "Win+Shift+O"].map((k) => `<option${k === s.assistant_keys ? " selected" : ""}>${k}</option>`).join("")}</select>`) +
+      srow("Read answers aloud", "It always answers aloud when you talk to it.", sw("assistant_speak", !!s.assistant_speak)) +
+      srow("Run it on the processor", "Leaves the graphics card to the big model. Answers take a few seconds longer, and using apps for you gets slow.", sw("assistant_on_cpu", !!s.assistant_on_cpu)) +
+      "<h3>What it may see</h3>" +
+      srow("Everywhere", "Names, sizes and dates of your files, your apps, and facts like free space and what is running. The list stays in memory and never leaves this PC.", "") +
+      (s.assistant_folders || []).map((f, i) => srow(`<span style="overflow-wrap:anywhere">${esc(f)}</span>`, "It may also read the files in here, but none that look like passwords or keys.", `<button class="ghost" data-as-rm="${i}">Remove</button>`)).join("") +
+      srow("Let it read a folder", "For questions about what is inside your files", `<button class="ghost" id="as-add">${icon("folder")} Add folder…</button>`) +
+      `<p class="muted">It always asks before it deletes, sends, buys or installs something, can't use password fields or security windows, and stops when you press Esc.</p>`);
   } else if (sec === "permissions") {
     state.settings = await invoke("get_settings").catch(() => state.settings);   // rules can change during a reply
     const now = state.settings, rules = Object.entries(now.allow_rules || {}), checks = Object.entries(now.check_commands || {});
@@ -2667,6 +2706,7 @@ async function renderSettingsSection() {
   body.innerHTML = `<div class="inner">${html}</div>`;
   hydrateIcons(body);
   if (sec === "model") renderModelStatusTable();
+  if (sec === "assistant") renderAssistantState();
   if (sec === "hardware") { renderHardwareUse(); refreshHardware(); }
   if (sec === "models") {
     $("#get-form").onsubmit = (e) => { e.preventDefault(); findModels(); };
@@ -2954,6 +2994,10 @@ settingsBody.addEventListener("click", async (e) => {
     catch (err) { showNote(errText(err), true); }
     return renderSettingsSection();
   }
+  if (t.dataset.asRm) {
+    await saveSettings({ assistant_folders: (state.settings.assistant_folders || []).filter((_, i) => i !== Number(t.dataset.asRm)) }).catch(() => {});
+    return renderSettingsSection();
+  }
   if (t.dataset.rmrule || t.dataset.rmcheck) {
     await (t.dataset.rmrule ? invoke("remove_allow_rule", { folder: t.dataset.folder, rule: t.dataset.rmrule }) : invoke("project_check", { folder: t.dataset.rmcheck, command: "" }))
       .catch((err) => showNote(errText(err), true));
@@ -2993,6 +3037,15 @@ settingsBody.addEventListener("click", async (e) => {
   if (segEl && t.dataset.v) { await saveSettings({ [segEl.dataset.seg]: t.dataset.v }).catch(() => {}); return renderSettingsSection(); }
   switch (t.id) {
     case "g-pc": await setPcControl(!state.settings.pc_control); return renderSettingsSection();
+    case "as-on": await setAssistant(!state.settings.assistant); return renderSettingsSection();
+    case "as-try": return invoke("assistant_toggle");
+    case "as-add": {
+      const f = await invoke("pick_folder", {}).catch(() => null);
+      if (!f) return;
+      const list = state.settings.assistant_folders || [];
+      if (!list.includes(f)) await saveSettings({ assistant_folders: [...list, f] }).catch(() => {});
+      return renderSettingsSection();
+    }
     case "g-pins": return setSidebar(!sidebarHidden());
     case "n-test": showNote("Switch to another window. The notification comes in 3 seconds."); setTimeout(() => notifyDone(true), 3000); return;
     case "v-test": { const u = new SpeechSynthesisUtterance("Hi! This is how Orbem reads replies aloud."); applyVoice(u); speechSynthesis.cancel(); speechSynthesis.speak(u); return; }
@@ -4082,6 +4135,8 @@ async function init() {
 
   await listen("model-download", (e) => onDownload(e.payload));
   await listen("model-status", (e) => { state.status = e.payload; renderStatus(); });
+  await listen("assistant-state", (e) => renderAssistantState(e.payload));
+  await listen("assistant-handover", (e) => takeOver(e.payload));
   const onPiece = (kind) => (e) => {
     const s = state.stream;
     if (!s || s.genId !== e.payload.gen_id) return;

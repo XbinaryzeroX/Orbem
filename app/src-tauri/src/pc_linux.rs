@@ -745,6 +745,18 @@ fn open(target: &str) -> Result<String, String> {
 
 // ---------------------------------------------------------------- the tools
 
+// the PC assistant is only on Windows for now
+pub fn app_names() -> &'static [String] {
+    &[]
+}
+pub fn note_front() {}
+pub fn front_title() -> String {
+    String::new()
+}
+pub fn set_volume(_: u32) -> Result<String, String> {
+    Err("this works only on Windows for now".into())
+}
+
 /// What a tool call is about to touch (for the rules in `gate`).
 pub fn target(tool: &str, args: &Value) -> Target {
     state().lock().unwrap_or_else(|e| e.into_inner()).target(tool, args)

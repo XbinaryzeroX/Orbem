@@ -51,6 +51,33 @@ fn parse_gpus(text: &str) -> Vec<Gpu> {
     }).collect()
 }
 
+/// GPU memory the PC assistant's model takes (MiB). llama.cpp doesn't see it on Windows, so the big model has to leave it free.
+static ASSISTANT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn set_assistant_mib(n: u32) {
+    ASSISTANT.store(n, std::sync::atomic::Ordering::SeqCst);
+}
+/// The settings the big model is placed with while the assistant's model is loaded: the memory llama.cpp keeps free
+/// is what other programs really use now, less what it already counts as taken itself, and a little headroom.
+pub fn beside_assistant(s: &Settings, exe: &Path) -> Settings {
+    let n = ASSISTANT.load(std::sync::atomic::Ordering::SeqCst);
+    if n == 0 {
+        return s.clone();
+    }
+    let seen = gpus(exe).first().map(|g| g.total_mib.saturating_sub(g.free_mib));
+    Settings { gguf_gpu_margin_mib: margin(s.gguf_gpu_margin_mib, n, gpu_used().first().copied(), seen), ..s.clone() }
+}
+fn margin(own: u32, assistant: u32, used: Option<u32>, seen: Option<u32>) -> u32 {
+    match (used, seen) {
+        (Some(u), Some(t)) => own.max((u + 500).saturating_sub(t)),
+        _ => own + assistant,
+    }
+}
+/// Really free memory on the fullest-free card, other programs counted (MiB).
+pub fn free_mib(exe: &Path) -> u32 {
+    let used = gpu_used();
+    gpus(exe).iter().enumerate().map(|(i, g)| used.get(i).map_or(g.free_mib, |u| g.free_mib.min(g.total_mib.saturating_sub(*u)))).max().unwrap_or(0)
+}
+
 /// GPU memory in use by everything on the machine, per NVIDIA card (MiB).
 pub fn gpu_used() -> Vec<u32> {
     let mut c = Command::new("nvidia-smi");
@@ -271,6 +298,14 @@ mod tests {
         assert!(args(&s, &[], 0).contains("-ngl 24 --fit off"));
         s.gguf_path = "/m/b.gguf".into();
         assert!(args(&s, &[], 0).contains("-ngl 0 "), "layers belong to one model");
+    }
+
+    #[test]
+    fn the_big_model_leaves_room_for_the_assistant() {
+        // 4,700 in use (desktop and assistant), of which llama.cpp sees 1,036
+        assert_eq!(margin(1536, 3_600, Some(4_700), Some(1_036)), 4_164);
+        assert_eq!(margin(1536, 3_600, Some(1_200), Some(1_036)), 1536, "never less than the user's own choice");
+        assert_eq!(margin(1536, 3_600, None, Some(1_036)), 5_136, "no way to measure: add what it needs");
     }
 
     #[test]

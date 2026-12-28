@@ -160,6 +160,16 @@ pub struct Settings {
     pub check_commands: std::collections::BTreeMap<String, String>,
     /// PC control: the model may open apps, click and type on this PC (off until you switch it on).
     pub pc_control: bool,
+    /// The PC assistant (assistant.rs): a small model of its own, in a bar that a shortcut opens.
+    pub assistant: bool,
+    pub assistant_keys: String,
+    /// a .gguf file; empty: the one in .cache/gguf/assistant
+    pub assistant_model: String,
+    pub assistant_on_cpu: bool,
+    /// folders whose files it may read; anywhere else it only sees names
+    pub assistant_folders: Vec<String>,
+    /// read its answers aloud
+    pub assistant_speak: bool,
 }
 
 impl Default for Settings {
@@ -218,6 +228,12 @@ impl Default for Settings {
             allow_rules: Default::default(),
             check_commands: Default::default(),
             pc_control: false,
+            assistant: false,
+            assistant_keys: crate::assistant::KEYS[0].into(),
+            assistant_model: String::new(),
+            assistant_on_cpu: false,
+            assistant_folders: vec![],
+            assistant_speak: false,
             effort: "medium".into(),
             enabled_plugins: vec![],
             plugin_dirs: vec![],
@@ -418,6 +434,9 @@ impl Settings {
         }
         if !crate::agent::MODES.contains(&self.permission_mode.as_str()) {
             return Err("permission mode must be manual, accept_edits, plan, auto or bypass".into());
+        }
+        if !crate::assistant::KEYS.contains(&self.assistant_keys.as_str()) {
+            return Err(format!("the assistant's shortcut must be one of: {}", crate::assistant::KEYS.join(", ")));
         }
         if !["default", "concise", "detailed"].contains(&self.response_style.as_str()) {
             return Err("response style must be default, concise or detailed".into());

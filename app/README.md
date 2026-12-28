@@ -100,6 +100,16 @@ fails with a clear message.
 - **Talk to it while it works** (llama.cpp models): Enter sends a message into the running reply. It stops thinking or writing,
   answers or changes course, then carries on; a running command finishes first. Alt+Enter waits until the reply is done.
   The status line says what it is doing in at most 10 words.
+- **PC assistant** (Windows, off until you turn it on in Settings → PC assistant): a small model of its own in a bar that a shortcut
+  (Ctrl+Shift+Space) opens over any app while Orbem is open. Type or talk.
+  - It finds files and apps by name, says what the PC has, what is running and what fills the drive, opens apps, files and Windows
+    settings, clicks and types in apps, sets the volume and remembers facts about you. Bigger jobs go to the big model as a new chat.
+  - The list of file names is kept in memory only. It reads what is inside files only in folders you add, and never files that look
+    like passwords or keys. Everything runs on this PC.
+  - It always asks before deleting, sending, buying, installing or running a program, and a "no" ends it. Esc stops it.
+  - The model: any small GGUF with tool calling in `.cache/gguf/assistant` in the project folder, with its `mmproj` file beside it for
+    pictures. Tested with [Holo 3.1 4B](https://huggingface.co/Hcompany/Holo-3.1-4B) (Apache 2.0,
+    [GGUF](https://huggingface.co/mradermacher/Holo-3.1-4B-GGUF), Q4_K_M, about 3 GB of graphics memory). It is a small model and makes mistakes.
 - **Persistence mode** (llama.cpp models): **Persist** beside the permission mode. Orbem decides by itself instead of asking you,
   compares its work with your request before it stops, and gets up to 24 extra rounds, each only after the last one got
   something done. When it goes in circles it tries another approach, twice, before it gives up. Your permission mode still
