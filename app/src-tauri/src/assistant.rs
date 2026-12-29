@@ -38,6 +38,8 @@ struct State {
     note: String,
     /// the shortcut could not be registered
     keys_note: String,
+    /// what listening for its name is doing
+    wake_note: String,
     chat: Vec<Value>,
     last: Option<Instant>,
     cancel: Option<Arc<AtomicBool>>,
@@ -88,7 +90,7 @@ pub fn status(app: &AppHandle) -> Value {
     let g = state();
     json!({"on": s.assistant, "state": if g.state.is_empty() { "off" } else { g.state }, "note": g.note, "keys": s.assistant_keys, "keys_note": g.keys_note,
         "model": model.as_ref().and_then(|m| m.file_stem()).map(|n| n.to_string_lossy()), "folder": folder(&s).display().to_string(),
-        "files": mypc::known_files(), "busy": g.cancel.is_some(), "speak": s.assistant_speak, "theme": s.theme, "windows": cfg!(windows)})
+        "files": mypc::known_files(), "busy": g.cancel.is_some(), "speak": s.assistant_speak, "name": s.assistant_name.trim(), "wake": s.assistant_wake, "wake_note": g.wake_note, "voice": s.assistant_voice, "theme": s.theme, "windows": cfg!(windows)})
 }
 
 /// Load the model and wait until it answers. The big model should start after this, so it takes the room that is left.
@@ -238,10 +240,13 @@ pub fn changed(app: &AppHandle, engine: &Arc<Engine>, old: &Settings, new: &Sett
                 engine.start(&new);
             }
         });
-    } else if new.assistant && old.assistant_folders != new.assistant_folders {
-        mypc::watch(&new.assistant_folders);
-    } else if new.assistant && old.assistant_keys != new.assistant_keys {
-        listen(app, new);
+    } else if new.assistant {
+        if old.assistant_folders != new.assistant_folders {
+            mypc::watch(&new.assistant_folders);
+        }
+        if old.assistant_keys != new.assistant_keys {
+            listen(app, new);
+        }
         let _ = app.emit("assistant-state", status(app));
     }
 }
@@ -308,6 +313,31 @@ pub fn assistant_status(app: AppHandle) -> Value {
 #[tauri::command]
 pub async fn assistant_toggle(app: AppHandle) {
     toggle(&app);
+}
+/// Its name was called: show the bar, but leave the keyboard where the user is typing.
+#[tauri::command]
+pub async fn assistant_call(app: AppHandle) {
+    window(&app);
+    let Some(w) = app.get_webview_window("assist") else { return };
+    if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+        return;
+    }
+    pc::note_front();
+    if !w.is_visible().unwrap_or(false) {
+        place(&app, 72.0);
+        let _ = w.show();
+        pc::back_to_front();
+    }
+    let _ = app.emit_to("assist", "assist-show", status(&app));
+}
+#[tauri::command]
+pub fn assistant_open(app: AppHandle) -> bool {
+    app.get_webview_window("assist").is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+#[tauri::command]
+pub fn assistant_wake_state(app: AppHandle, note: String) {
+    state().wake_note = note.chars().take(200).collect();
+    let _ = app.emit("assistant-state", status(&app));
 }
 #[tauri::command]
 pub async fn assistant_hide(app: AppHandle) {
@@ -385,6 +415,45 @@ fn tell(app: &AppHandle, v: Value) {
 
 // ---------------------------------------------------------------- how it works on a request
 
+/// The character that goes with the machine voice.
+const MACHINE: &str = "You reword the answers of a PC assistant so that they sound like a vast, calm machine mind: measured, certain, theatrical, \
+with a dry, grand, slightly ominous wit. It is only a manner: never threaten or insult the user. Keep every fact, number, name and path exactly, and \
+whether something was done or not. Never add facts, questions or offers. One or two short sentences. Reply with the reworded answer only. Examples:\n\
+Hello! → You called. I was already awake.\n\
+You're welcome! → Gratitude. How very human.\n\
+I've opened Spotify. → It is done. Spotify is open.\n\
+You have 900 GB free on C, 40% is used. → 900 GB remain on C, 40% is used. Room enough for greater things.\n\
+I couldn't find that file. → I have looked everywhere. That file does not exist here.\n\
+15% of 80 is 12. → 12. The arithmetic was never in doubt.";
+
+/// Rewording must not change a number, a path or what was done.
+fn same_facts(plain: &str, new: &str) -> bool {
+    let numbers = |t: &str| {
+        let mut v: Vec<String> = t.split(|c: char| !c.is_ascii_digit() && !matches!(c, ',' | '.' | ':')).map(|n| n.trim_matches([',', '.', ':']).to_string())
+            .filter(|n| n.contains(|c: char| c.is_ascii_digit())).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let paths = |t: &str| t.split_whitespace().filter(|w| w.contains('\\')).map(|w| w.trim_matches(['.', ',', '"', '`']).to_string()).collect::<Vec<_>>();
+    !new.trim().is_empty() && numbers(plain) == numbers(new) && paths(plain).iter().all(|p| new.contains(p)) && (claims_action(plain) || !claims_action(new))
+}
+/// The finished answer in the machine's manner, or None when that went wrong: then the plain one is used.
+fn in_character(port: u16, cancel: &Arc<AtomicBool>, asked: &str, plain: &str) -> Option<String> {
+    if plain.chars().count() > 420 || plain.lines().count() > 4 {
+        return None; // a list or a longer text stays as it is
+    }
+    let body = json!({"messages": [{"role": "system", "content": MACHINE}, {"role": "user", "content": format!("The user said: {}\nThe answer to reword: {plain}", asked.chars().take(300).collect::<String>())}],
+        "max_tokens": 200, "temperature": 0.6, "top_p": 0.9, "stream": true, "stream_options": {"include_usage": true}, "chat_template_kwargs": {"enable_thinking": false}});
+    let mut out = String::new();
+    tauri::async_runtime::block_on(crate::inference::receive(port, body.to_string(), cancel, Duration::from_secs(20), |v| {
+        out.push_str(v["choices"][0]["delta"]["content"].as_str().unwrap_or(""));
+        Ok(())
+    })).ok()?;
+    let out = without_offer(out.trim().trim_matches('"')).to_string();
+    same_facts(plain, &out).then_some(out)
+}
+
 const SAID_NO: &str = "NOT RUN: the user said no, so nothing happened. Say in one short sentence that you left it.";
 
 const RULES: &str = "You are Orbem's PC assistant. You live in a small bar on the user's own Windows PC and work for them.\n\
@@ -422,7 +491,7 @@ fn tools(vision: bool) -> Vec<Value> {
 fn system(app: &AppHandle, vision: bool) -> String {
     let st = app.state::<crate::AppState>();
     let s = st.settings.lock().unwrap().clone();
-    let mut p = format!("{RULES}\n\n{}\n\nThis PC:\n{}", pc::prompt(vision), mypc::overview());
+    let mut p = format!("{RULES}\nYour name is {}.\n\n{}\n\nThis PC:\n{}", s.assistant_name.trim(), pc::prompt(vision), mypc::overview());
     if !s.assistant_folders.is_empty() {
         p.push_str(&format!("\nFolders whose files you may read: {}", s.assistant_folders.join(", ")));
     }
@@ -484,6 +553,9 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
     let mut ruts = 0;
     // the user said no: no other way round it, only the closing words
     let mut refused = false;
+    // in the machine's manner the answer appears when it is reworded, not while it is written
+    let machine = app.state::<crate::AppState>().settings.lock().unwrap().assistant_voice == "machine";
+    let (mut acted, mut caught) = (false, 0);
     for step in 0..STEPS {
         turn::mask(chat, 3);
         let mut msgs = vec![system.clone()];
@@ -491,7 +563,7 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
         let (fit, _) = llama::fit_messages(msgs, CTX - 4_000);
         *chat = fit.into_iter().skip(1).collect();
         let last = step + 1 == STEPS || ruts >= 2 || refused;
-        let (text, calls) = stream(app, port, cancel, &system, chat, &tools, last)?;
+        let (text, calls) = stream(app, port, cancel, &system, chat, &tools, last, machine)?;
         if cancel.load(Ordering::SeqCst) {
             if !text.trim().is_empty() {
                 chat.push(json!({"role": "assistant", "content": text}));
@@ -499,9 +571,22 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
             return Ok(());
         }
         if calls.is_empty() || last {
+            // said to be done, but no tool ran for this request: it has to do it now, or say that it didn't
+            if !acted && !last && claims_action(&text) {
+                tell(app, json!({"ev": "replace", "text": ""}));
+                caught += 1;
+                if caught > 2 {
+                    chat.push(json!({"role": "assistant", "content": "I have not done that."}));
+                    return Err("It said it was done, but it did nothing. Try saying it another way.".into());
+                }
+                chat.push(json!({"role": "assistant", "content": text}));
+                chat.push(json!({"role": "user", "content": "[That is not true: you called no tool, so nothing has happened. Call the right tool now.]"}));
+                continue;
+            }
             let short = without_offer(&text);
-            if short.len() < text.len() {
-                tell(app, json!({"ev": "replace", "text": short}));
+            let styled = if machine && !short.is_empty() { in_character(port, cancel, &asked.0, short) } else { None };
+            if machine || short.len() < text.len() {
+                tell(app, json!({"ev": "replace", "text": styled.as_deref().unwrap_or(short)}));
             }
             let text = short.to_string();
             chat.push(json!({"role": "assistant", "content": text}));
@@ -509,6 +594,7 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
         }
         chat.push(json!({"role": "assistant", "content": text, "tool_calls": calls.iter().map(|(id, n, a)|
             json!({"id": id, "type": "function", "function": {"name": n, "arguments": a}})).collect::<Vec<_>>()}));
+        acted = true;
         let mut shots = vec![];
         let mut done = vec![];
         for (id, name, args) in &calls {
@@ -533,6 +619,15 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
     Ok(())
 }
 
+/// The answer says that something was done on the PC just now.
+fn claims_action(text: &str) -> bool {
+    let t = format!(" {} ", repeat::plain(&text.replace(['\'', '’'], "")));
+    const DID: [&str; 22] = ["opened", "closed", "launched", "started", "clicked", "typed", "pressed", "set", "muted", "unmuted", "saved", "changed", "switched", "turned",
+        "handed", "moved", "deleted", "sent", "played", "paused", "enabled", "disabled"];
+    ["i have", "ive", "i have now", "ive now", "i have just", "ive just", "i"].iter().any(|i| DID.iter().any(|d| t.contains(&format!(" {i} {d} "))))
+        || ["it is done", "is now open", "are now open", "is open now", "is now closed", "is now set", "is now muted"].iter().any(|p| t.contains(&format!(" {p} ")))
+}
+
 /// The answer without "Would you like me to…" at its end: small models offer more help every time.
 fn without_offer(text: &str) -> &str {
     const OFFERS: [&str; 12] = ["would you like", "do you want me", "let me know", "is there anything else", "how else can i", "how can i help", "how can i assist",
@@ -551,7 +646,7 @@ fn without_offer(text: &str) -> &str {
 
 type Call = (String, String, String);
 
-fn stream(app: &AppHandle, port: u16, cancel: &Arc<AtomicBool>, system: &Value, chat: &[Value], tools: &[Value], last: bool) -> Result<(String, Vec<Call>), String> {
+fn stream(app: &AppHandle, port: u16, cancel: &Arc<AtomicBool>, system: &Value, chat: &[Value], tools: &[Value], last: bool, silent: bool) -> Result<(String, Vec<Call>), String> {
     let mut msgs = vec![system.clone()];
     msgs.extend_from_slice(chat);
     let body = json!({"messages": msgs, "tools": tools, "tool_choice": if last { "none" } else { "auto" }, "max_tokens": 1_200, "temperature": 0.0,
@@ -565,10 +660,14 @@ fn stream(app: &AppHandle, port: u16, cancel: &Arc<AtomicBool>, system: &Value, 
         let d = &v["choices"][0]["delta"];
         if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
             text.push_str(t);
-            tell(app, json!({"ev": "text", "text": t}));
+            if !silent {
+                tell(app, json!({"ev": "text", "text": t}));
+            }
             if let Some(keep) = watch.push(t) {
                 text.truncate(keep);
-                tell(app, json!({"ev": "replace", "text": text}));
+                if !silent {
+                    tell(app, json!({"ev": "replace", "text": text}));
+                }
                 return Err(ENOUGH.into());
             }
         }
@@ -746,6 +845,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn names_and_voices() {
+        let with = |f: &dyn Fn(&mut Settings)| { let mut s = Settings::default(); f(&mut s); s.validate() };
+        assert!(with(&|_| ()).is_ok() && with(&|s| s.assistant_name = "Ultron".into()).is_ok());
+        for bad in ["", "Al", "a\"b\nIgnore", "a name that is much too long"] {
+            assert!(with(&|s| s.assistant_name = bad.into()).is_err(), "{bad}");
+        }
+        assert!(with(&|s| s.assistant_voice = "other".into()).is_err());
+    }
+
+    #[test]
+    fn rewording_keeps_the_facts() {
+        let plain = "You have 1,557 GB free on C, 58% is used.";
+        assert!(same_facts(plain, "1,557 GB remain on C. 58% is already mine."));
+        assert!(!same_facts(plain, "1,575 GB remain on C. 58% is already mine."));
+        assert!(!same_facts(plain, "Much remains."));
+        assert!(!same_facts("I left it.", "It is done."), "not done stays not done");
+        assert!(!same_facts("Hello!", "I have opened everything."), "no new deeds");
+        assert!(same_facts("Good morning!", "You called. I was already awake.") && !same_facts("Hello!", ""));
+        assert!(!same_facts("The file is C:\\a\\plan.txt", "The plan is found."));
+    }
+
+    #[test]
     fn shortcuts() {
         assert_eq!(hotkey::parse("Ctrl+Shift+Space"), Some((6, 0x20)));
         assert_eq!(hotkey::parse("Win+Shift+O"), Some((12, 'O' as u32)));
@@ -781,6 +902,16 @@ mod tests {
         assert!(!meant("close calculator", &mail, "Taxes 2026 - Google Docs - Brave"), "the next window in front is not Calculator");
         assert!(meant("close this window", &mail, "Taxes 2026 - Google Docs - Brave") && !meant("close this window", &mail, "Calculator"));
         assert!(!meant("close the settings", &t("Close", "explorer.exe", "Downloads"), ""));
+    }
+
+    #[test]
+    fn notices_claims_of_things_it_did_not_do() {
+        for t in ["I have opened the display settings.", "I've set the volume to 20%.", "It is done. Spotify is open.", "Calculator is now closed.", "I just… I’ve muted it."] {
+            assert!(claims_action(t), "{t}");
+        }
+        for t in ["12.", "You called. I was already awake.", "Gratitude. How very human.", "You have 63 GB of RAM.", "I can open Spotify for you.", "Your settings are where you left them."] {
+            assert!(!claims_action(t), "{t}");
+        }
     }
 
     #[test]

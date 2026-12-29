@@ -770,6 +770,10 @@ pub fn note_front() {
         Ok(())
     });
 }
+/// Give the keyboard back to the window the user was in (the bar opened by voice doesn't take it).
+pub fn back_to_front() {
+    let _ = on_worker(5, |s| activate(s.win));
+}
 pub fn front_title() -> String {
     on_worker(5, |s| Ok(if unsafe { IsWindow(Some(s.win)) }.as_bool() { title_of(s.win).chars().take(100).collect() } else { String::new() })).unwrap_or_default()
 }

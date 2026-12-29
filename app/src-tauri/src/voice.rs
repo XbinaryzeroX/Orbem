@@ -71,14 +71,18 @@ fn window(wav_bytes: usize) -> usize {
     ((seconds * 50.0) as usize + 128).clamp(512, 1500)
 }
 
-/// Speech → text. `wav` is a 16 kHz mono recording.
-pub fn transcribe(places: &[PathBuf], tmp: &Path, wav: &[u8]) -> Result<String, String> {
+/// Speech → text. `wav` is a 16 kHz mono recording. `hint`: a name that may come up, so that it is spelled right.
+pub fn transcribe(places: &[PathBuf], tmp: &Path, wav: &[u8], hint: Option<&str>) -> Result<String, String> {
     let (Some(exe), Some(model)) = (find(places, WHISPER), find(places, WHISPER_MODEL)) else { return Err("speech recognition is not set up yet".into()) };
     std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let file = tmp.join(format!("in-{}.wav", uuid::Uuid::new_v4()));
     std::fs::write(&file, wav).map_err(|e| e.to_string())?;
     let threads = (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).clamp(2, 8);
-    let out = quiet(&exe).arg("-m").arg(&model).arg("-f").arg(&file)
+    let mut c = quiet(&exe);
+    if let Some(h) = hint {
+        c.arg("--prompt").arg(format!("{h}."));
+    }
+    let out = c.arg("-m").arg(&model).arg("-f").arg(&file)
         .args(["-nt", "-np", "-l", "en", "-t", &threads.to_string(), "-ac", &window(wav.len()).to_string()]).output();
     let _ = std::fs::remove_file(&file);
     let out = out.map_err(|e| format!("speech recognition failed to start: {e}"))?;
@@ -436,7 +440,7 @@ mod tests {
             w[28..32].copy_from_slice(&32_000u32.to_le_bytes());
             w[40..44].copy_from_slice(&(low.len() as u32).to_le_bytes());
             w.extend(low);
-            let heard = transcribe(&p, &tmp, &w).unwrap().to_lowercase();
+            let heard = transcribe(&p, &tmp, &w, None).unwrap().to_lowercase();
             println!("  heard in {} ms: {heard}", t.elapsed().as_millis());
             assert!(heard.contains("shall we get started"), "{heard}");
         }

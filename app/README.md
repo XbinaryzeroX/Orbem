@@ -104,6 +104,9 @@ fails with a clear message.
   (Ctrl+Shift+Space) opens over any app while Orbem is open. Type or talk.
   - It finds files and apps by name, says what the PC has, what is running and what fills the drive, opens apps, files and Windows
     settings, clicks and types in apps, sets the volume and remembers facts about you. Bigger jobs go to the big model as a new chat.
+  - **Call it by name:** give it a name, such as Ultron, and switch on "Hey <name>". The microphone is then always on while Orbem is
+    open. What it hears is turned into words on this PC and dropped unless it starts with the name.
+  - **Voice:** Normal, or Machine: deep and metallic, with a character to match. It is an effect on a Piper voice, not a copy of anyone.
   - The list of file names is kept in memory only. It reads what is inside files only in folders you add, and never files that look
     like passwords or keys. Everything runs on this PC.
   - It always asks before deleting, sending, buying, installing or running a program, and a "no" ends it. Esc stops it.

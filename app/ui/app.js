@@ -844,7 +844,27 @@ async function renderAssistantState(p) {
   const el = $("#as-state"); if (!el) return;
   const a = p || await invoke("assistant_status").catch(() => null); if (!a) return;
   const what = { off: "Off", loading: "Loading…", ready: `Ready ${a.note}${a.model ? `, ${a.model}` : ""}`, error: a.note }[a.state] || "";
-  el.innerHTML = `${esc(what)}${a.keys_note && a.on ? `<br>${esc(a.keys_note)}` : ""}${a.state === "ready" ? ` <button class="ghost sm" id="as-try">Open it</button>` : ""}`;
+  el.innerHTML = `${esc(what)}${a.keys_note && a.on ? `<br>${esc(a.keys_note)}` : ""}${a.wake && a.wake_note && a.state === "ready" ? `<br>${esc(a.wake_note)}` : ""}${a.state === "ready" ? ` <button class="ghost sm" id="as-try">Open it</button>` : ""}`;
+}
+async function setWake(on) {
+  if (on) {
+    const v = await invoke("voice_available").catch(() => ({}));
+    if (!v.stt || !v.tts) return showNote("It needs the voice files first. Open Companions and choose Get voices.", true);
+    // ask for the microphone here, where the question can be seen; the bar is hidden
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); }
+    catch (err) { return showNote(`Orbem can't use the microphone: ${errText(err)}`, true); }
+  }
+  await saveSettings({ assistant_wake: on }).catch(() => {});
+}
+async function hearAssistant() {
+  const machine = state.settings.assistant_voice === "machine", ctx = new AudioContext();
+  try {
+    const url = await invoke("synthesize", { text: `I am ${state.settings.assistant_name}. I see everything on this PC. What do you need?`, speed: machine ? MACHINE.speed : 1, speaker: machine ? MACHINE.speaker : null });
+    const buf = await ctx.decodeAudioData(Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (c) => c.charCodeAt(0)).buffer);
+    const src = machine ? machineVoice(ctx, buf) : ctx.createBufferSource();
+    if (!machine) { src.buffer = buf; src.connect(ctx.destination); }
+    src.onended = () => setTimeout(() => ctx.close().catch(() => {}), 700); src.start();
+  } catch (err) { ctx.close().catch(() => {}); showNote(errText(err), true); }
 }
 // a bigger job from the assistant: a new chat here, sent right away
 async function takeOver({ task, kind }) {
@@ -2569,6 +2589,9 @@ async function renderSettingsSection() {
       srow("PC assistant", "Takes about 3 GB of your graphics card while it's on. A big model that doesn't fit on the card anyway gets slower.", `<button class="switch${s.assistant ? " on" : ""}" id="as-on" role="switch" aria-checked="${!!s.assistant}" aria-label="PC assistant"></button>`) +
       srow("Status", "", `<span id="as-state" class="muted"></span>`) +
       srow("Shortcut", "Opens and closes the bar from any app, while Orbem is open", `<select class="input" data-field="assistant_keys" aria-label="Shortcut">${["Ctrl+Shift+Space", "Alt+Space", "Ctrl+Alt+Space", "Ctrl+Alt+O", "Win+Shift+O"].map((k) => `<option${k === s.assistant_keys ? " selected" : ""}>${k}</option>`).join("")}</select>`) +
+      srow("Name", "What you call it, for example Ultron", `<input class="input" data-field="assistant_name" maxlength="20" aria-label="Name" value="${esc(s.assistant_name || "Orbem")}">`) +
+      srow(`Say “Hey ${esc(s.assistant_name || "Orbem")}”`, "Calls it without the keyboard while Orbem is open. The microphone is then always on. What it hears is checked on this PC and thrown away.", `<button class="switch${s.assistant_wake ? " on" : ""}" id="as-wake" role="switch" aria-checked="${!!s.assistant_wake}" aria-label="Call it by name"></button>`) +
+      srow("Voice", "Machine is deep and metallic, and answers in character.", `${seg("assistant_voice", s.assistant_voice || "normal", [["normal", "Normal"], ["machine", "Machine"]])}<button class="ghost" id="as-hear">${icon("speaker")} Hear it</button>`) +
       srow("Read answers aloud", "It always answers aloud when you talk to it.", sw("assistant_speak", !!s.assistant_speak)) +
       srow("Run it on the processor", "Leaves the graphics card to the big model. Answers take a few seconds longer, and using apps for you gets slow.", sw("assistant_on_cpu", !!s.assistant_on_cpu)) +
       "<h3>What it may see</h3>" +
@@ -3039,6 +3062,8 @@ settingsBody.addEventListener("click", async (e) => {
     case "g-pc": await setPcControl(!state.settings.pc_control); return renderSettingsSection();
     case "as-on": await setAssistant(!state.settings.assistant); return renderSettingsSection();
     case "as-try": return invoke("assistant_toggle");
+    case "as-hear": return hearAssistant();
+    case "as-wake": await setWake(!state.settings.assistant_wake); return renderSettingsSection();
     case "as-add": {
       const f = await invoke("pick_folder", {}).catch(() => null);
       if (!f) return;

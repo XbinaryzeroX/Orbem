@@ -168,6 +168,11 @@ pub struct Settings {
     pub assistant_on_cpu: bool,
     /// folders whose files it may read; anywhere else it only sees names
     pub assistant_folders: Vec<String>,
+    /// its name, and whether "Hey <name>" calls it (the microphone is then always on; nothing leaves the PC)
+    pub assistant_name: String,
+    pub assistant_wake: bool,
+    /// normal | machine (a deep, metallic voice, and the character that goes with it)
+    pub assistant_voice: String,
     /// read its answers aloud
     pub assistant_speak: bool,
 }
@@ -233,6 +238,9 @@ impl Default for Settings {
             assistant_model: String::new(),
             assistant_on_cpu: false,
             assistant_folders: vec![],
+            assistant_name: "Orbem".into(),
+            assistant_wake: false,
+            assistant_voice: "normal".into(),
             assistant_speak: false,
             effort: "medium".into(),
             enabled_plugins: vec![],
@@ -437,6 +445,13 @@ impl Settings {
         }
         if !crate::assistant::KEYS.contains(&self.assistant_keys.as_str()) {
             return Err(format!("the assistant's shortcut must be one of: {}", crate::assistant::KEYS.join(", ")));
+        }
+        let name = self.assistant_name.trim();
+        if !(3..=20).contains(&name.chars().count()) || !name.chars().all(|c| c.is_alphanumeric() || c == ' ') {
+            return Err("the assistant's name must be 3 to 20 letters".into());
+        }
+        if !["normal", "machine"].contains(&self.assistant_voice.as_str()) {
+            return Err("the assistant's voice must be normal or machine".into());
         }
         if !["default", "concise", "detailed"].contains(&self.response_style.as_str()) {
             return Err("response style must be default, concise or detailed".into());

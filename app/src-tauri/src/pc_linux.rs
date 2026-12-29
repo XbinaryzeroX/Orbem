@@ -750,6 +750,7 @@ pub fn app_names() -> &'static [String] {
     &[]
 }
 pub fn note_front() {}
+pub fn back_to_front() {}
 pub fn front_title() -> String {
     String::new()
 }

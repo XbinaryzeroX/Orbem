@@ -65,7 +65,7 @@ listen("assist", ({ payload: p }) => {
   if (p.ev === "step") { answer = null; raw = ""; }
   else if (p.ev === "text" || p.ev === "replace") {
     raw = p.ev === "text" ? raw + p.text : p.text;
-    if (!raw.trim()) return;
+    if (!raw.trim()) { if (answer) { answer.remove(); answer = null; fit(); } return; }
     answer ||= add("it"); rich(answer, raw);
   } else if (p.ev === "tool") {
     let el = document.getElementById("t-" + p.id);
@@ -82,7 +82,8 @@ listen("assist", ({ payload: p }) => {
     if (p.error) add("bad", p.error);
     else if (p.stopped) add("bad", "Stopped.");
     else if (answer && (st.speak || spoken)) speak(raw);
-    text.focus();
+    else tidy();
+    if (!called) text.focus();
   }
   fit();
 });
@@ -91,8 +92,8 @@ function decide(allow) { const id = asking; if (!id) return; closeAsk(); fit(); 
 $("#yes").onclick = () => decide(true);
 $("#no").onclick = () => decide(false);
 
-listen("assist-show", ({ payload }) => { apply(payload); text.focus(); sized = 0; fit(); });   // it reopens as a single line
-listen("assistant-state", ({ payload }) => apply(payload));
+listen("assist-show", ({ payload }) => { apply(payload); if (!called) text.focus(); sized = 0; fit(); });   // it reopens as a single line
+listen("assistant-state", ({ payload }) => { apply(payload); keepListening(); });
 function apply(s) {
   st = s;
   document.documentElement.dataset.theme = s.theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : s.theme;
@@ -159,18 +160,44 @@ function wav(parts) {
   return new Uint8Array(v.buffer);
 }
 const playing = () => !!out;
-function hush() { if (!out) return; const o = out; out = null; try { o.src?.stop(); } catch {} o.ctx.close().catch(() => {}); }
+function hush() { tidy(); if (!out) return; const o = out; out = null; try { o.src?.stop(); } catch {} o.ctx.close().catch(() => {}); }
 async function speak(md) {
   const plain = md.replace(/[*`#]/g, "").replace(/[A-Z]:\\\S+/g, (p) => p.split("\\").pop()).slice(0, 700).trim();
-  if (!plain) return;
+  if (!plain) return tidy();
   const me = (out = { ctx: new AudioContext(), src: null });
   try {
-    const url = await invoke("synthesize", { text: plain, speed: 1, speaker: null });
+    const machine = st.voice === "machine";
+    const url = await invoke("synthesize", { text: plain, speed: machine ? MACHINE.speed : 1, speaker: machine ? MACHINE.speaker : null });
     if (out !== me) return;
     const buf = await me.ctx.decodeAudioData(Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (c) => c.charCodeAt(0)).buffer);
     if (out !== me) return;
-    me.src = me.ctx.createBufferSource(); me.src.buffer = buf; me.src.connect(me.ctx.destination); me.src.onended = () => { if (out === me) hush(); }; me.src.start();
+    me.src = machine ? machineVoice(me.ctx, buf) : me.ctx.createBufferSource();
+    if (!machine) { me.src.buffer = buf; me.src.connect(me.ctx.destination); }
+    me.src.onended = () => setTimeout(() => { if (out === me) hush(); }, machine ? 500 : 0); me.src.start();   // let the room ring out
   } catch { if (out === me) hush(); }
 }
 
-invoke("assistant_status").then((s) => { apply(s); fit(); });
+// ---- "Hey <name>": opened by voice, the bar goes away by itself again
+let called = false, away = 0;
+function tidy() {
+  clearTimeout(away);
+  if (called) away = setTimeout(() => { if (called && !busy && !playing() && !rec && !text.value) { called = false; invoke("assistant_hide"); } }, 15000);
+}
+for (const e of ["pointerdown", "keydown"]) document.addEventListener(e, () => { called = false; }, true);   // now they are using it by hand
+async function onName(rest) {
+  if (/^(stop|cancel|quiet|be quiet|shut up|never ?mind|that'?s enough)\b/i.test(rest)) { hush(); if (busy) invoke("assistant_stop"); return; }
+  if (busy || rec) return;
+  called = called || !(await invoke("assistant_open"));
+  await invoke("assistant_call");
+  hush();
+  if (rest) return send(rest);
+  await speak(st.voice === "machine" ? "I am listening." : "Yes?");
+  while (playing()) await new Promise((r) => setTimeout(r, 80));
+  if (!busy && !rec) startMic();
+}
+function keepListening() {
+  const want = st.on && st.wake && st.state === "ready";
+  if (want) wake.start(st.name, onName, (note) => invoke("assistant_wake_state", { note })); else wake.stop();
+}
+
+invoke("assistant_status").then((s) => { apply(s); fit(); keepListening(); });

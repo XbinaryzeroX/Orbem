@@ -776,14 +776,15 @@ fn voice_setup(app: AppHandle, state: State<'_, AppState>) -> R<()> {
 fn voice_setup_stop() {
     voice::stop_setup();
 }
-/// Speech → text. The body is a 16 kHz mono WAV recording.
+/// Speech → text. The body is a 16 kHz mono WAV recording; the "hint" header may hold a name to expect.
 #[tauri::command]
 async fn transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) -> R<String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected audio".into()) };
     let bytes = bytes.clone();
+    let hint = request.headers().get("hint").and_then(|h| h.to_str().ok()).map(|h| h.chars().filter(|c| c.is_alphanumeric() || *c == ' ').take(20).collect::<String>());
     let state = app.state::<AppState>();
     let (places, tmp) = (voice_places(&state), voice_tmp(&state));
-    tauri::async_runtime::spawn_blocking(move || voice::transcribe(&places, &tmp, &bytes)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || voice::transcribe(&places, &tmp, &bytes, hint.as_deref())).await.map_err(|e| e.to_string())?
 }
 /// Text → speech as a WAV data: URL. `speed` < 1 is faster, > 1 slower. `speaker`: which voice.
 #[tauri::command]
@@ -2323,6 +2324,9 @@ fn main() {
             clear_memories,
             assistant::assistant_status,
             assistant::assistant_toggle,
+            assistant::assistant_call,
+            assistant::assistant_open,
+            assistant::assistant_wake_state,
             assistant::assistant_hide,
             assistant::assistant_size,
             assistant::assistant_new,
