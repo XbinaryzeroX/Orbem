@@ -90,7 +90,7 @@ pub fn status(app: &AppHandle) -> Value {
     let g = state();
     json!({"on": s.assistant, "state": if g.state.is_empty() { "off" } else { g.state }, "note": g.note, "keys": s.assistant_keys, "keys_note": g.keys_note,
         "model": model.as_ref().and_then(|m| m.file_stem()).map(|n| n.to_string_lossy()), "folder": folder(&s).display().to_string(),
-        "files": mypc::known_files(), "busy": g.cancel.is_some(), "speak": s.assistant_speak, "name": s.assistant_name.trim(), "wake": s.assistant_wake, "wake_note": g.wake_note, "voice": s.assistant_voice, "theme": s.theme, "windows": cfg!(windows)})
+        "files": mypc::known_files(), "busy": g.cancel.is_some(), "speak": s.assistant_speak, "name": s.assistant_name.trim(), "wake": s.assistant_wake, "wake_note": g.wake_note, "voice": s.assistant_voice, "microphone": s.microphone, "theme": s.theme, "windows": cfg!(windows)})
 }
 
 /// Load the model and wait until it answers. The big model should start after this, so it takes the room that is left.
@@ -553,7 +553,6 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
     let mut ruts = 0;
     // the user said no: no other way round it, only the closing words
     let mut refused = false;
-    // in the machine's manner the answer appears when it is reworded, not while it is written
     let machine = app.state::<crate::AppState>().settings.lock().unwrap().assistant_voice == "machine";
     let (mut acted, mut caught) = (false, 0);
     for step in 0..STEPS {
@@ -563,7 +562,7 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
         let (fit, _) = llama::fit_messages(msgs, CTX - 4_000);
         *chat = fit.into_iter().skip(1).collect();
         let last = step + 1 == STEPS || ruts >= 2 || refused;
-        let (text, calls) = stream(app, port, cancel, &system, chat, &tools, last, machine)?;
+        let (text, calls) = stream(app, port, cancel, &system, chat, &tools, last)?;
         if cancel.load(Ordering::SeqCst) {
             if !text.trim().is_empty() {
                 chat.push(json!({"role": "assistant", "content": text}));
@@ -585,7 +584,7 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
             }
             let short = without_offer(&text);
             let styled = if machine && !short.is_empty() { in_character(port, cancel, &asked.0, short) } else { None };
-            if machine || short.len() < text.len() {
+            if styled.is_some() || short.len() < text.len() {
                 tell(app, json!({"ev": "replace", "text": styled.as_deref().unwrap_or(short)}));
             }
             let text = short.to_string();
@@ -646,7 +645,7 @@ fn without_offer(text: &str) -> &str {
 
 type Call = (String, String, String);
 
-fn stream(app: &AppHandle, port: u16, cancel: &Arc<AtomicBool>, system: &Value, chat: &[Value], tools: &[Value], last: bool, silent: bool) -> Result<(String, Vec<Call>), String> {
+fn stream(app: &AppHandle, port: u16, cancel: &Arc<AtomicBool>, system: &Value, chat: &[Value], tools: &[Value], last: bool) -> Result<(String, Vec<Call>), String> {
     let mut msgs = vec![system.clone()];
     msgs.extend_from_slice(chat);
     let body = json!({"messages": msgs, "tools": tools, "tool_choice": if last { "none" } else { "auto" }, "max_tokens": 1_200, "temperature": 0.0,
@@ -660,14 +659,10 @@ fn stream(app: &AppHandle, port: u16, cancel: &Arc<AtomicBool>, system: &Value, 
         let d = &v["choices"][0]["delta"];
         if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
             text.push_str(t);
-            if !silent {
-                tell(app, json!({"ev": "text", "text": t}));
-            }
+            tell(app, json!({"ev": "text", "text": t}));
             if let Some(keep) = watch.push(t) {
                 text.truncate(keep);
-                if !silent {
-                    tell(app, json!({"ev": "replace", "text": text}));
-                }
+                tell(app, json!({"ev": "replace", "text": text}));
                 return Err(ENOUGH.into());
             }
         }

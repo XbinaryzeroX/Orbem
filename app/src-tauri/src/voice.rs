@@ -14,6 +14,9 @@ use std::time::Duration;
 
 const WHISPER: &str = "whisper.cpp/bin/Release/whisper-cli.exe";
 const WHISPER_MODEL: &str = "whisper.cpp/models/ggml-base.en.bin";
+/// Much better at everyday speech than the small Whisper (7% of words wrong instead of 19% in our test), used when it is there.
+const PARAKEET: &str = "whisper.cpp/bin/Release/parakeet-cli.exe";
+const PARAKEET_MODEL: &str = "whisper.cpp/models/ggml-parakeet-tdt-0.6b-v3-q8_0.bin";
 const PIPER: &str = "piper/bin/piper/piper.exe";
 /// 904 speakers in one file, so every companion has a voice of its own (LibriTTS-R, CC BY 4.0).
 const VOICES: &str = "piper/voices/en_US-libritts_r-medium.onnx";
@@ -71,19 +74,28 @@ fn window(wav_bytes: usize) -> usize {
     ((seconds * 50.0) as usize + 128).clamp(512, 1500)
 }
 
-/// Speech → text. `wav` is a 16 kHz mono recording. `hint`: a name that may come up, so that it is spelled right.
+/// Speech → text. `wav` is a 16 kHz mono recording. `hint`: a name to listen for; it helps only the small model.
 pub fn transcribe(places: &[PathBuf], tmp: &Path, wav: &[u8], hint: Option<&str>) -> Result<String, String> {
     let (Some(exe), Some(model)) = (find(places, WHISPER), find(places, WHISPER_MODEL)) else { return Err("speech recognition is not set up yet".into()) };
     std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let file = tmp.join(format!("in-{}.wav", uuid::Uuid::new_v4()));
     std::fs::write(&file, wav).map_err(|e| e.to_string())?;
     let threads = (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).clamp(2, 8);
-    let mut c = quiet(&exe);
-    if let Some(h) = hint {
-        c.arg("--prompt").arg(format!("{h}."));
+    let t = threads.to_string();
+    let good = (find(places, PARAKEET), find(places, PARAKEET_MODEL));
+    let mut c;
+    if let (Some(exe), Some(model)) = good {
+        c = quiet(&exe);
+        c.arg("-m").arg(model).args(["-np", "-ng", "-t", &t, "-f"]).arg(&file);
+    } else {
+        c = quiet(&exe);
+        c.arg("-m").arg(&model).arg("-f").arg(&file).args(["-nt", "-np", "-l", "en", "-t", &t]);
+        if let Some(h) = hint {
+            // a shorter window is quicker, but gets more words wrong
+            c.arg("--prompt").arg(format!("{h}.")).args(["-ac", &window(wav.len()).to_string()]);
+        }
     }
-    let out = c.arg("-m").arg(&model).arg("-f").arg(&file)
-        .args(["-nt", "-np", "-l", "en", "-t", &threads.to_string(), "-ac", &window(wav.len()).to_string()]).output();
+    let out = c.output();
     let _ = std::fs::remove_file(&file);
     let out = out.map_err(|e| format!("speech recognition failed to start: {e}"))?;
     Ok(words(&String::from_utf8_lossy(&out.stdout)))

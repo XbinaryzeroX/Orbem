@@ -173,6 +173,9 @@ pub struct Settings {
     pub assistant_wake: bool,
     /// normal | machine (a deep, metallic voice, and the character that goes with it)
     pub assistant_voice: String,
+    /// the microphone for talking to Orbem (the browser engine's id and its name); empty: the one Windows prefers
+    pub microphone: String,
+    pub microphone_name: String,
     /// read its answers aloud
     pub assistant_speak: bool,
 }
@@ -241,6 +244,8 @@ impl Default for Settings {
             assistant_name: "Orbem".into(),
             assistant_wake: false,
             assistant_voice: "normal".into(),
+            microphone: String::new(),
+            microphone_name: String::new(),
             assistant_speak: false,
             effort: "medium".into(),
             enabled_plugins: vec![],

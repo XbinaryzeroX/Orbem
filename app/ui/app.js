@@ -851,10 +851,36 @@ async function setWake(on) {
     const v = await invoke("voice_available").catch(() => ({}));
     if (!v.stt || !v.tts) return showNote("It needs the voice files first. Open Companions and choose Get voices.", true);
     // ask for the microphone here, where the question can be seen; the bar is hidden
-    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); }
+    try { (await openMic(state.settings.microphone)).getTracks().forEach((t) => t.stop()); }
     catch (err) { return showNote(`Orbem can't use the microphone: ${errText(err)}`, true); }
   }
   await saveSettings({ assistant_wake: on }).catch(() => {});
+}
+// names are known once the microphone was allowed; "default" and "communications" are Windows' own choices
+async function listMics() {
+  const el = $("#as-mic"); if (!el) return;
+  const all = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === "audioinput" && d.deviceId && d.label && !["default", "communications"].includes(d.deviceId));
+  const now = state.settings.microphone || "";
+  if (all.length) el.innerHTML = `<option value="">Windows' choice</option>` + all.map((d) => `<option value="${esc(d.deviceId)}"${d.deviceId === now ? " selected" : ""}>${esc(d.label)}</option>`).join("") +
+    (now && !all.some((d) => d.deviceId === now) ? `<option value="${esc(now)}" selected>${esc(state.settings.microphone_name || "Chosen microphone")} (not connected)</option>` : "");
+}
+async function tryMic(btn) {
+  const say = (t) => { const el = $("#as-heard"); if (el) el.textContent = t; };
+  let stream; btn.disabled = true;
+  try {
+    stream = await openMic(state.settings.microphone); listMics();
+    const name = stream.getAudioTracks()[0].label, ctx = new AudioContext({ sampleRate: 16000 }), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(1024, 1, 1), parts = [];
+    node.onaudioprocess = (e) => parts.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(node); node.connect(ctx.destination);
+    say(`Listening for 5 seconds with ${name}…`);
+    await new Promise((r) => setTimeout(r, 5000));
+    node.disconnect(); ctx.close();
+    const loud = Math.max(0, ...parts.map((p) => Math.sqrt(p.reduce((a, x) => a + x * x, 0) / p.length)));
+    say("One moment…");
+    const t = (await invoke("transcribe", wav16(parts))).trim();
+    say(loud < 0.008 ? `Almost no sound came from ${name}. Try another microphone.` : t ? `Understood: “${t}” (${name})` : `Nothing understood (${name}).`);
+  } catch (err) { say(errText(err)); }
+  stream?.getTracks().forEach((x) => x.stop()); btn.disabled = false;
 }
 async function hearAssistant() {
   const machine = state.settings.assistant_voice === "machine", ctx = new AudioContext();
@@ -2591,6 +2617,8 @@ async function renderSettingsSection() {
       srow("Shortcut", "Opens and closes the bar from any app, while Orbem is open", `<select class="input" data-field="assistant_keys" aria-label="Shortcut">${["Ctrl+Shift+Space", "Alt+Space", "Ctrl+Alt+Space", "Ctrl+Alt+O", "Win+Shift+O"].map((k) => `<option${k === s.assistant_keys ? " selected" : ""}>${k}</option>`).join("")}</select>`) +
       srow("Name", "What you call it, for example Ultron", `<input class="input" data-field="assistant_name" maxlength="20" aria-label="Name" value="${esc(s.assistant_name || "Orbem")}">`) +
       srow(`Say “Hey ${esc(s.assistant_name || "Orbem")}”`, "Calls it without the keyboard while Orbem is open. The microphone is then always on. What it hears is checked on this PC and thrown away.", `<button class="switch${s.assistant_wake ? " on" : ""}" id="as-wake" role="switch" aria-checked="${!!s.assistant_wake}" aria-label="Call it by name"></button>`) +
+      srow("Microphone", "Also used when you talk to the companions. A desk microphone understands you much better than a Bluetooth headset.", `<select class="input" id="as-mic" aria-label="Microphone"><option value="">Windows' choice</option>${s.microphone ? `<option value="${esc(s.microphone)}" selected>${esc(s.microphone_name || "Chosen microphone")}</option>` : ""}</select>`) +
+      srow("Try the microphone", `<span id="as-heard">Say a sentence after you click. You see what was understood.</span>`, `<button class="ghost" id="as-listen">${icon("mic")} Try it</button>`) +
       srow("Voice", "Machine is deep and metallic, and answers in character.", `${seg("assistant_voice", s.assistant_voice || "normal", [["normal", "Normal"], ["machine", "Machine"]])}<button class="ghost" id="as-hear">${icon("speaker")} Hear it</button>`) +
       srow("Read answers aloud", "It always answers aloud when you talk to it.", sw("assistant_speak", !!s.assistant_speak)) +
       srow("Run it on the processor", "Leaves the graphics card to the big model. Answers take a few seconds longer, and using apps for you gets slow.", sw("assistant_on_cpu", !!s.assistant_on_cpu)) +
@@ -2729,7 +2757,7 @@ async function renderSettingsSection() {
   body.innerHTML = `<div class="inner">${html}</div>`;
   hydrateIcons(body);
   if (sec === "model") renderModelStatusTable();
-  if (sec === "assistant") renderAssistantState();
+  if (sec === "assistant") { renderAssistantState(); listMics(); }
   if (sec === "hardware") { renderHardwareUse(); refreshHardware(); }
   if (sec === "models") {
     $("#get-form").onsubmit = (e) => { e.preventDefault(); findModels(); };
@@ -2936,6 +2964,7 @@ async function installUpdate() {
 
 const settingsBody = $("#settings-body");
 settingsBody.addEventListener("change", async (e) => {
+  if (e.target.id === "as-mic") { const o = e.target.selectedOptions[0]; return void saveSettings({ microphone: o.value, microphone_name: o.value ? o.textContent : "" }).catch(() => {}); }
   const f = e.target.dataset.field;
   if (f) { await saveSettings({ [f]: e.target.value.trim() }).catch(() => {}); }
   const r = e.target.dataset.range;
@@ -3063,6 +3092,7 @@ settingsBody.addEventListener("click", async (e) => {
     case "as-on": await setAssistant(!state.settings.assistant); return renderSettingsSection();
     case "as-try": return invoke("assistant_toggle");
     case "as-hear": return hearAssistant();
+    case "as-listen": return tryMic(t);
     case "as-wake": await setWake(!state.settings.assistant_wake); return renderSettingsSection();
     case "as-add": {
       const f = await invoke("pick_folder", {}).catch(() => null);

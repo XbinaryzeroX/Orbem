@@ -183,7 +183,7 @@ async function startLive(comp) {
   setPhase("starting");
   say("Hi.", live.comp).catch(() => {});   // loads the voice while the microphone opens
   try {
-    live.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    live.stream = await openMic(state.settings.microphone);
   } catch (err) { el.hidden = true; return showNote(`Orbem can't use the microphone: ${errText(err)}`, true); }
   live.ctx = new AudioContext({ sampleRate: 16000 });
   live.out = new AudioContext();

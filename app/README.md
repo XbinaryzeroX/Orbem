@@ -106,6 +106,9 @@ fails with a clear message.
     settings, clicks and types in apps, sets the volume and remembers facts about you. Bigger jobs go to the big model as a new chat.
   - **Call it by name:** give it a name, such as Ultron, and switch on "Hey <name>". The microphone is then always on while Orbem is
     open. What it hears is turned into words on this PC and dropped unless it starts with the name.
+  - **Speech recognition:** much better with Parakeet: put `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` (669 MB, from
+    [ggml-org](https://huggingface.co/ggml-org/parakeet-GGUF), MIT) in `tools/whisper.cpp/models`. Without it, the small Whisper model is used.
+    Choose and try your microphone in Settings → PC assistant.
   - **Voice:** Normal, or Machine: deep and metallic, with a character to match. It is an effect on a Piper voice, not a copy of anyone.
   - The list of file names is kept in memory only. It reads what is inside files only in folders you add, and never files that look
     like passwords or keys. Everything runs on this PC.

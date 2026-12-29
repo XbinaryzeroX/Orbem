@@ -123,7 +123,7 @@ async function startMic() {
   const v = await invoke("voice_available").catch(() => ({}));
   if (!v.stt) { add("bad", "Talking needs the voice files. In Orbem, open Companions and choose Get voices."); return fit(); }
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  try { stream = await openMic(st.microphone); }
   catch (e) { add("bad", `I can't use the microphone: ${err(e)}`); return fit(); }
   const ctx = new AudioContext({ sampleRate: 16000 }), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(1024, 1, 1);
   rec = { stream, ctx, node, parts: [], spoke: 0, quiet: 0, floor: 0.01 };
@@ -132,7 +132,7 @@ async function startMic() {
     const b = inputBuffer.getChannelData(0), loud = Math.sqrt(b.reduce((a, x) => a + x * x, 0) / b.length);
     rec.parts.push(new Float32Array(b));
     if (loud > Math.max(0.014, rec.floor * 3)) { rec.spoke++; rec.quiet = 0; } else { rec.quiet++; rec.floor = rec.floor * 0.99 + loud * 0.01; }
-    if (rec.spoke > 3 ? rec.quiet > 15 : rec.quiet > 120) stopMic(rec.spoke > 3);   // about 1 s after the last word, or 8 s without one
+    if (rec.spoke > 3 ? rec.quiet > 10 : rec.quiet > 120) stopMic(rec.spoke > 3);   // about 0.7 s after the last word, or 8 s without one
     else if (rec.parts.length > 900) stopMic(true);
   };
   src.connect(node); node.connect(ctx.destination);
@@ -162,19 +162,30 @@ function wav(parts) {
 const playing = () => !!out;
 function hush() { tidy(); if (!out) return; const o = out; out = null; try { o.src?.stop(); } catch {} o.ctx.close().catch(() => {}); }
 async function speak(md) {
-  const plain = md.replace(/[*`#]/g, "").replace(/[A-Z]:\\\S+/g, (p) => p.split("\\").pop()).slice(0, 700).trim();
-  if (!plain) return tidy();
-  const me = (out = { ctx: new AudioContext(), src: null });
+  // the first two sentences; the rest can be read in the bar
+  const all = md.replace(/[*`#]/g, "").replace(/[A-Z]:\\\S+/g, (p) => p.split("\\").pop()).trim();
+  const said = (all.match(/[^.!?\n]+(?:[.!?](?!\s|$)[^.!?\n]*)*[.!?]*/g) || []).map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x)).slice(0, 2);
+  if (!said.length) return tidy();
+  const me = (out = { ctx: new AudioContext(), src: null }), machine = st.voice === "machine";
+  // the second sentence is made while the first one plays
+  const make = async (t) => {
+    const url = await invoke("synthesize", { text: t.slice(0, 350), speed: machine ? MACHINE.speed : 0.9, speaker: machine ? MACHINE.speaker : null });
+    return me.ctx.decodeAudioData(Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (c) => c.charCodeAt(0)).buffer);
+  };
   try {
-    const machine = st.voice === "machine";
-    const url = await invoke("synthesize", { text: plain, speed: machine ? MACHINE.speed : 1, speaker: machine ? MACHINE.speaker : null });
-    if (out !== me) return;
-    const buf = await me.ctx.decodeAudioData(Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (c) => c.charCodeAt(0)).buffer);
-    if (out !== me) return;
-    me.src = machine ? machineVoice(me.ctx, buf) : me.ctx.createBufferSource();
-    if (!machine) { me.src.buffer = buf; me.src.connect(me.ctx.destination); }
-    me.src.onended = () => setTimeout(() => { if (out === me) hush(); }, machine ? 500 : 0); me.src.start();   // let the room ring out
-  } catch { if (out === me) hush(); }
+    let next = make(said[0]);
+    for (let i = 0; i < said.length; i++) {
+      const buf = await next;
+      if (out !== me) return;
+      if (i + 1 < said.length) { next = make(said[i + 1]); next.catch(() => {}); }
+      me.src = machine ? machineVoice(me.ctx, buf) : me.ctx.createBufferSource();
+      if (!machine) { me.src.buffer = buf; me.src.connect(me.ctx.destination); }
+      await new Promise((done) => { me.src.onended = done; me.src.start(); });
+      if (out !== me) return;
+    }
+    await new Promise((r) => setTimeout(r, machine ? 350 : 0));   // let the room ring out
+  } catch {}
+  if (out === me) hush();
 }
 
 // ---- "Hey <name>": opened by voice, the bar goes away by itself again
@@ -197,7 +208,7 @@ async function onName(rest) {
 }
 function keepListening() {
   const want = st.on && st.wake && st.state === "ready";
-  if (want) wake.start(st.name, onName, (note) => invoke("assistant_wake_state", { note })); else wake.stop();
+  if (want) wake.start(st.name, onName, (note) => invoke("assistant_wake_state", { note }), st.microphone || ""); else wake.stop();
 }
 
 invoke("assistant_status").then((s) => { apply(s); fit(); keepListening(); });

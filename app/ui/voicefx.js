@@ -1,5 +1,5 @@
 // The machine voice: a deep Piper voice, lowered and made metallic with Web Audio. It is Orbem's own effect, not a copy of an actor.
-const MACHINE = { speaker: 738, speed: 0.92 };
+const MACHINE = { speaker: 738, speed: 0.74 };
 /** Plays `buf` through the effect into `ctx.destination`. Returns the source (call start on it; `onended` tells when it is over). */
 function machineVoice(ctx, buf) {
   const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.87;
@@ -23,4 +23,11 @@ function machineVoice(ctx, buf) {
   const low = filter("lowshelf", 170, 6), clear = filter("peaking", 2600, 5, 0.8), top = filter("lowpass", 7800, 0), end = ctx.createDynamicsCompressor(), out = gain(0.9);
   mix.connect(low); low.connect(clear); clear.connect(top); top.connect(end); top.connect(conv); conv.connect(wet).connect(end); end.connect(out).connect(ctx.destination);
   return src;
+}
+
+/** The microphone chosen in Settings, or the one Windows prefers when none is chosen or it is unplugged. */
+async function openMic(id) {
+  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (id) try { return await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: id } } }); } catch (e) { if (e.name === "NotAllowedError") throw e; }
+  return navigator.mediaDevices.getUserMedia({ audio });
 }

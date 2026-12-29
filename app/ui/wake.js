@@ -26,24 +26,39 @@ const wake = (() => {
       const got = low.slice(0, n).join("");
       if (n <= low.length && /^(h|a|e)/.test(got) && got.endsWith(tail) && Math.abs(got.length - both.length) <= 2 && distance(got, both) <= 3) return raw.slice(n).join(" ").replace(/^[\s,.!?-]+/, "");
     }
+    // "The Ultron": the greeting was lost, but the name is exact
+    if (low.length > 1 && ["the", "be", "he", "a"].includes(low[0]) && low[1] === want) return raw.slice(2).join(" ");
     // without "hey" only the exact name, at the very start, followed by something
     return low[0] === want && low.length > 1 ? raw.slice(1).join(" ") : null;
   }
 
-  async function start(name, heard, tell) {
-    if (on && !on.dead) { if (on.name !== name) { on.name = name; tell(`Listening for “Hey ${name}”`); } return; }
+  /** What was asked, once it is known that the name came first: also when the name itself was written down wrong ("A tron, open…"). */
+  function cut(said, name) {
+    const known = after(said, name);
+    if (known !== null) return known;
+    const raw = said.trim().split(/\s+/).filter(Boolean), clean = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""), want = clean(name);
+    for (let i = 0; i < Math.min(3, raw.length); i++) {
+      const w = clean(raw[i]);
+      if (distance(w, want) <= 3 && w.slice(-3) === want.slice(-3)) return raw.slice(i + 1).join(" ");
+    }
+    return raw.slice(/^(hey|hay|hi|ok|okay|a|he|hello)$/.test(clean(raw[0] || "")) ? 1 : 0).join(" ");
+  }
+
+  async function start(name, heard, tell, mic = "") {
+    if (on && !on.dead && on.mic === mic) { if (on.name !== name) { on.name = name; tell(`Listening for “Hey ${name}”`); } return; }
     stop();
     if (starting) return;
     starting = true;
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    try { stream = await openMic(mic); }
     catch (e) { starting = false; return tell(`Can't use the microphone: ${(e && e.message) || e}`); }
     starting = false;
     const ctx = new AudioContext({ sampleRate: RATE }), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(SIZE, 1, 1);
-    const me = (on = { name, stream, ctx, node, floor: 0.008, pre: [], parts: null, loud: 0, quiet: 0, state: "", checking: false });
+    const me = (on = { name, mic, stream, ctx, node, floor: 0.008, pre: [], parts: null, loud: 0, quiet: 0, state: "", checking: false });
     // after the microphone was unplugged: try again every few seconds
-    stream.getAudioTracks()[0].onended = () => { me.dead = true; if (on === me) { tell("The microphone went away. Trying again…"); setTimeout(() => on === me && start(me.name, heard, tell), 5000); } };
-    const words = async (parts) => { try { return (await invoke("transcribe", wav(parts), /^[\x20-\x7e]+$/.test(me.name) ? { headers: { hint: me.name } } : {})).trim(); } catch { return ""; } };
+    stream.getAudioTracks()[0].onended = () => { me.dead = true; if (on === me) { tell("The microphone went away. Trying again…"); setTimeout(() => on === me && start(me.name, heard, tell, mic), 5000); } };
+    // the name is a hint for the small model, used when the good one isn't there
+    const words = async (parts, all) => { try { return (await invoke("transcribe", wav(parts), !all && /^[\x20-\x7e]+$/.test(me.name) ? { headers: { hint: me.name } } : {})).trim(); } catch { return ""; } };
     // state: "" nobody speaks · head: first seconds · mine: the name was heard, record to the end · skip: not for us, wait for quiet
     const check = async () => {
       me.checking = true;
@@ -56,8 +71,8 @@ const wake = (() => {
     };
     const finish = async (said) => {
       const parts = me.parts; me.state = ""; me.parts = null;
-      const rest = after(said ?? await words(parts), me.name);
-      if (on === me && rest !== null) heard(rest);
+      const rest = cut(said ?? await words(parts, true), me.name);
+      if (on === me) heard(rest);
     };
     node.onaudioprocess = ({ inputBuffer }) => {
       if (on !== me) return;
@@ -75,7 +90,7 @@ const wake = (() => {
       me.quiet = loud ? 0 : me.quiet + 1;
       if (me.state === "skip") { if (me.quiet > 10) { me.state = ""; me.loud = 0; } return; }
       if (!me.over) me.parts.push(b);
-      const end = me.quiet > 13 || me.parts.length > LONGEST;                 // about 0.8 s of quiet
+      const end = me.quiet > 9 || me.parts.length > LONGEST;                 // about 0.6 s of quiet
       if (end) me.over = true;
       if (me.state === "head" && !me.asked && (end || me.parts.length >= HEAD)) { me.asked = true; check(); }
       else if (me.state === "mine" && end) finish();
@@ -88,5 +103,5 @@ const wake = (() => {
     const o = on; on = null;
     o.node.disconnect(); o.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); o.ctx.close().catch(() => {});
   }
-  return { start, stop, after };
+  return { start, stop, after, cut };
 })();

@@ -755,6 +755,27 @@ fn find_app<'a>(apps: &'a [(String, String)], name: &str) -> Option<&'a (String,
         .or_else(|| shortest(&|n| n.len() > 3 && q.contains(n)))
 }
 
+/// Apps whose name looks like a misheard one ("brain" → Brave), closest first.
+fn similar(apps: &[(String, String)], name: &str) -> Vec<String> {
+    let far = |a: &str, b: &str| {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, x) in a.chars().enumerate() {
+            let mut last = i;
+            row[0] = i + 1;
+            for j in 1..=b.len() {
+                let up = row[j];
+                row[j] = (up + 1).min(row[j - 1] + 1).min(last + (x != b[j - 1]) as usize);
+                last = up;
+            }
+        }
+        row[b.len()]
+    };
+    let q = name.trim().to_lowercase();
+    let mut v: Vec<(usize, &String)> = apps.iter().map(|(n, _)| (far(&q, &n.to_lowercase()), n)).filter(|(d, _)| *d * 5 <= q.chars().count() * 2 + 1).collect();
+    v.sort();
+    v.into_iter().take(3).map(|(_, n)| n.clone()).collect()
+}
 /// The names of the apps in the Start menu.
 pub fn app_names() -> &'static [String] {
     static N: OnceLock<Vec<String>> = OnceLock::new();
@@ -816,7 +837,9 @@ fn open(target: &str) -> Result<String, String> {
         shell_open(&format!("https://{t}"))?;
         return Ok(format!("https://{t}"));
     }
-    Err(format!("no app called \"{t}\" is in the Start menu. Try its exact name, a website address, or a full file path."))
+    let near = similar(start_apps(), t);
+    let near = if near.is_empty() { String::new() } else { format!(" Names like it: {}. If one of them is meant, open it.", near.join(", ")) };
+    Err(format!("no app called \"{t}\" is in the Start menu.{near} Try its exact name, a website address, or a full file path."))
 }
 
 // ---------------------------------------------------------------- the tools
@@ -933,6 +956,14 @@ pub fn run(tool: &str, args: &Value, cancel: &Arc<AtomicBool>) -> Result<(String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn misheard_app_names() {
+        let apps: Vec<(String, String)> = ["Brave", "Spotify", "Calculator", "Discord"].iter().map(|n| (n.to_string(), String::new())).collect();
+        assert_eq!(similar(&apps, "brain"), ["Brave"]);
+        assert_eq!(similar(&apps, "spot by"), ["Spotify"]);
+        assert!(similar(&apps, "photoshop").is_empty());
+    }
 
     #[test]
     fn keys_and_app_names() {
