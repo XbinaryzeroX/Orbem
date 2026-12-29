@@ -125,7 +125,7 @@ fn search(dir: &Path, query: &str) -> Result<String, String> {
             let n = words.iter().map(|w| if low.contains(w.as_str()) { 2 } else { t.contains(w.as_str()) as usize }).sum::<usize>();
             // a bare heading or title is no answer
             if n > 0 && (own.is_empty() || own.iter().any(|w| low.contains(w.as_str()) || t.contains(w.as_str()))) && part.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count() > 0 {
-                hits.push((n, m.modified().unwrap_or(std::time::UNIX_EPOCH), format!("[{title}]\n{}", part.trim().chars().take(700).collect::<String>())));
+                hits.push((n, m.modified().unwrap_or(std::time::UNIX_EPOCH), format!("[{title}]\n{}", plain_links(&part).trim().chars().take(700).collect::<String>())));
             }
         }
     }
@@ -162,7 +162,7 @@ fn find(dir: &Path, note: &str) -> Option<PathBuf> {
 fn read(dir: &Path, note: &str) -> Result<String, String> {
     let p = find(dir, note).ok_or_else(|| format!("there is no note called \"{note}\". Use brain_search."))?;
     let t = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    Ok(untrusted(&format!("the note {}", name(dir, &p)), &t.chars().take(12_000).collect::<String>()))
+    Ok(untrusted(&format!("the note {}", name(dir, &p)), &plain_links(&t).chars().take(12_000).collect::<String>()))
 }
 
 /// The project meant: "Dayflow project", "the dayflow app" → the note "Dayflow" when there is one.
@@ -171,6 +171,67 @@ fn project(dir: &Path, title: &str) -> String {
     let want = key(title);
     std::fs::read_dir(dir.join("Projects")).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".md")?.to_string()))
         .find(|n| !want.is_empty() && key(n) == want).unwrap_or_else(|| title.to_string())
+}
+
+// ---------------------------------------------------------------- links between notes
+
+fn link() -> &'static regex::Regex {
+    static L: OnceLock<regex::Regex> = OnceLock::new();
+    L.get_or_init(|| regex::Regex::new(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?\]\]").unwrap())
+}
+/// "[[Dayflow]]" → "Dayflow": models and voices read words, not brackets.
+fn plain_links(t: &str) -> String {
+    link().replace_all(t, |c: &regex::Captures| c.get(2).unwrap_or_else(|| c.get(1).unwrap()).as_str().to_string()).into_owned()
+}
+/// Link the first mention of each project and topic in a new line to its note. `own`: the note the line goes into.
+fn linked(dir: &Path, text: &str, own: &str) -> String {
+    let mut names: Vec<String> = ["Projects", "Topics"].iter().flat_map(|d| std::fs::read_dir(dir.join(d)).into_iter().flatten().flatten())
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".md")?.to_string())).filter(|n| n.chars().count() > 2 && !n.eq_ignore_ascii_case(own)).collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len())); // "Pool Predictor" before "Pool"
+    let mut out = text.to_string();
+    for n in names {
+        let Ok(r) = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&n))) else { continue };
+        // not inside a link that is there already, a web address or a path, and not the app's own name in "Orbem Code"
+        let taken: Vec<(usize, usize)> = link().find_iter(&out).map(|m| (m.start(), m.end())).collect();
+        if link().captures_iter(&out).any(|c| c[1].trim().eq_ignore_ascii_case(&n)) {
+            continue;
+        }
+        let Some((a, b)) = r.find_iter(&out).map(|m| (m.start(), m.end())).find(|&(a, b)| !taken.iter().any(|t| a < t.1 && b > t.0)
+            && !out[..a].ends_with(['/', '\\', '.', '@', '-', '_']) && !out[b..].starts_with(['/', '\\', '-', '_', '@']) && !out[b..].starts_with(" Code in ")) else { continue };
+        let said = out[a..b].to_string();
+        out.replace_range(a..b, &if said == n { format!("[[{n}]]") } else { format!("[[{n}|{said}]]") });
+    }
+    out
+}
+
+/// The map: every note, and every pair of notes with a link between them.
+pub fn graph(dir: &Path) -> Value {
+    let all: Vec<(PathBuf, String)> = notes(dir).into_iter().map(|p| { let n = name(dir, &p); (p, n) }).collect();
+    let mut by: std::collections::HashMap<String, &String> = Default::default();
+    for (p, id) in &all {
+        by.insert(id.to_lowercase(), id);
+        by.entry(p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase()).or_insert(id);
+    }
+    let mut links = std::collections::BTreeSet::new();
+    for (p, id) in &all {
+        if std::fs::metadata(p).is_ok_and(|m| m.len() > 1 << 20) {
+            continue;
+        }
+        let Ok(t) = std::fs::read_to_string(p) else { continue };
+        for c in link().captures_iter(&t) {
+            if let Some(&to) = by.get(&c[1].trim().trim_end_matches(".md").to_lowercase()).filter(|to| **to != id) {
+                links.insert(if id < to { (id.clone(), to.clone()) } else { (to.clone(), id.clone()) });
+            }
+        }
+    }
+    let mut nodes: Vec<Value> = all.iter().map(|(p, id)| json!({"id": id, "name": p.file_stem().unwrap_or_default().to_string_lossy(), "group": id.split_once('/').map_or("", |g| g.0)})).collect();
+    nodes.sort_by_key(|n| n["id"].as_str().unwrap_or("").to_string());
+    json!({"nodes": nodes, "links": links})
+}
+/// A note's own text, for the map.
+pub fn show(dir: &Path, note: &str) -> Result<String, String> {
+    let p = find(dir, note).ok_or("this note is not there any more")?;
+    std::fs::read_to_string(p).map(|t| plain_links(&t).chars().take(60_000).collect()).map_err(|e| e.to_string())
 }
 
 /// A title that can be a file name.
@@ -200,12 +261,12 @@ pub fn add(dir: &Path, kind: &str, title: &str, text: &str) -> Result<String, St
         "idea" => {
             let t = Some(file_name(title)).filter(|t| !t.is_empty()).unwrap_or_else(|| file_name(&line.chars().take(50).collect::<String>()));
             let p = free(&dir.join("Ideas"), &format!("{date} {t}"));
-            write(&p, &format!("# {t}\n\n{}\n", text.trim()))?;
+            write(&p, &format!("# {t}\n\n{}\n", linked(dir, text.trim(), "")))?;
             Ok(format!("Noted in {}.", name(dir, &p)))
         }
         "today" | "" => {
             let p = dir.join("Daily").join(format!("{date}.md"));
-            put(&p, &format!("# {date}\n"), None, &format!("- {time} {line}"))?;
+            put(&p, &format!("# {date}\n"), None, &format!("- {time} {}", linked(dir, &line, "")))?;
             Ok("Noted in today's note.".into())
         }
         "decided" | "done" | "next" => {
@@ -215,7 +276,7 @@ pub fn add(dir: &Path, kind: &str, title: &str, text: &str) -> Result<String, St
             }
             let p = find(dir, &format!("Projects/{t}")).unwrap_or_else(|| dir.join("Projects").join(format!("{t}.md")));
             let head = match kind { "decided" => "Decided", "done" => "Done", _ => "Next" };
-            put(&p, &format!("# {t}\n"), Some(head), &format!("- {line} ({date})"))?;
+            put(&p, &format!("# {t}\n"), Some(head), &format!("- {} ({date})", linked(dir, &line, p.file_stem().unwrap_or_default().to_string_lossy().as_ref())))?;
             Ok(format!("Added to {} under {head}.", name(dir, &p)))
         }
         _ => Err("kind must be idea, today, decided, done or next".into()),
@@ -228,10 +289,10 @@ pub fn about(dir: &Path, fact: &str) -> Result<(), String> {
     }
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let (p, line) = (dir.join("About me.md"), one_line(fact));
-    if std::fs::read_to_string(&p).unwrap_or_default().to_lowercase().contains(&line.to_lowercase()) {
+    if plain_links(&std::fs::read_to_string(&p).unwrap_or_default()).to_lowercase().contains(&line.to_lowercase()) {
         return Ok(());
     }
-    put(&p, "# About me\n", Some("Added by Orbem"), &format!("- {line}"))
+    put(&p, "# About me\n", Some("Added by Orbem"), &format!("- {}", linked(dir, &line, "")))
 }
 /// A whole chat the user chose to keep.
 pub fn keep_chat(dir: &Path, title: &str, md: &str) -> Result<String, String> {
@@ -239,7 +300,14 @@ pub fn keep_chat(dir: &Path, title: &str, md: &str) -> Result<String, String> {
         return Err(format!("This chat has something in it that looks like {what}, so it wasn't saved."));
     }
     let p = free(&dir.join("Chats"), &format!("{} {}", now().0, Some(file_name(title)).filter(|t| !t.is_empty()).unwrap_or_else(|| "Chat".into())));
-    write(&p, md)?;
+    // the projects it is about, as links under the title; the chat itself stays word for word
+    let about: Vec<String> = std::fs::read_dir(dir.join("Projects")).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".md")?.to_string()))
+        .filter(|n| regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(n))).is_ok_and(|r| r.is_match(&md.replace("## Orbem\n", "")))).map(|n| format!("[[{n}]]")).collect();
+    let md = match (about.is_empty(), md.split_once("\n\n")) {
+        (false, Some((t, rest))) => format!("{t}\n\nAbout: {}\n\n{rest}", about.join(", ")),
+        _ => md.to_string(),
+    };
+    write(&p, &md)?;
     Ok(name(dir, &p))
 }
 
@@ -470,6 +538,32 @@ mod tests {
         }
         assert!(add(&d, "decided", "../../out", "x").is_ok() && !d.parent().unwrap().join("out.md").exists());
         assert!(add(&d, "delete", "Dayflow", "x").is_err() && add(&d, "decided", "", "x").is_err() && add(&d, "idea", "a", " ").is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn links_what_it_adds_and_draws_the_map() {
+        let d = dir();
+        for (f, t) in [("Projects/Dayflow.md", "# Dayflow\n\n## Decided\n"), ("Projects/Pool Predictor.md", "# Pool Predictor\n"), ("Topics/Voice.md", "# Voice\n\n- [[Dayflow#Decided|the planner]]\n- [[Nobody]]\n")] {
+            write(&d.join(f), t).unwrap();
+        }
+        let l = |t: &str| linked(&d, t, "");
+        assert_eq!(l("Dayflow gets voice, and dayflow stays free"), "[[Dayflow]] gets [[Voice|voice]], and dayflow stays free");
+        assert_eq!(l("[[Dayflow]] and Pool predictor"), "[[Dayflow]] and [[Pool Predictor|Pool predictor]]");
+        for same in ["invoices", "github.com/me/Dayflow", "C:\\dayflow\\a", "dayflow-old", "Über alles"] {
+            assert_eq!(l(same), same);
+        }
+        assert_eq!(linked(&d, "Dayflow gets voice", "Dayflow"), "Dayflow gets [[Voice|voice]]", "no link to the note itself");
+        add(&d, "idea", "Talking planner", "Let Dayflow read my day aloud").unwrap();
+        add(&d, "decided", "Dayflow", "Voice comes later").unwrap();
+        keep_chat(&d, "Planner chat", "# Planner chat\n\n## You\n\nAbout dayflow please\n\n").unwrap();
+        let g = graph(&d);
+        let has = |a: &str, b: &str| g["links"].as_array().unwrap().iter().any(|l| { let (x, y) = (l[0].as_str().unwrap(), l[1].as_str().unwrap()); (x.contains(a) && y.contains(b)) || (x.contains(b) && y.contains(a)) });
+        assert!(has("Voice", "Dayflow") && has("Talking planner", "Dayflow") && has("Planner chat", "Dayflow"), "{g}");
+        assert_eq!(g["links"].as_array().unwrap().len(), 3, "each pair once, and none to a note that isn't there: {g}");
+        assert!(!g.to_string().contains("AGENTS") && g["nodes"].as_array().unwrap().iter().any(|n| n["name"] == "Pool Predictor" && n["group"] == "Projects"));
+        assert!(show(&d, "Topics/Voice").unwrap().contains("- the planner") && show(&d, "../x").is_err());
+        assert!(!run(&d, "brain_search", &json!({"query": "voice later"})).unwrap().contains("[["));
         std::fs::remove_dir_all(d).unwrap();
     }
 

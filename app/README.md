@@ -104,6 +104,7 @@ fails with a clear message.
   [Obsidian](https://obsidian.md) vault, that you and your assistants share.
   - Chats, Orbem Code and the PC assistant search it before they answer questions about you, your projects and earlier decisions. They
     add new facts, decisions, ideas ("note this down") and finished coding work, and never change or delete what is there.
+  - **Brain map** in the sidebar shows every note as a dot and every link as a line. New notes are linked to the projects and topics they mention.
   - Chats stay out unless you choose **Save to brain** in a chat's menu.
   - It can back itself up to the folder's GitHub repository with [GitHub CLI](https://cli.github.com/), a minute or two after a change. It
     checks before every upload that the repository is private, and stops when something looks like a password, key or card number.

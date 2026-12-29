@@ -70,6 +70,7 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.5 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.5-3.5-8.5s1-5.9 3.5-8.5z"/>',
   plug: '<path d="M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v4.5"/>',
   gauge: '<path d="M4.5 16a8 8 0 1 1 15 0"/><path d="m12 12 3.5-3"/>',
+  network: '<circle cx="12" cy="5.5" r="2.3"/><circle cx="5.5" cy="17.5" r="2.3"/><circle cx="18.5" cy="17.5" r="2.3"/><path d="M10.9 7.5 6.6 15.5M13.1 7.5l4.3 8M7.8 17.5h8.4"/>',
   slash: '<path d="M15 4 9 20"/>',
   infinity: '<path d="M12 12c-1.8-2.7-3.3-4-5-4a4 4 0 0 0 0 8c1.7 0 3.2-1.3 5-4s3.3-4 5-4a4 4 0 0 1 0 8c-1.7 0-3.2-1.3-5-4z"/>',
   home: '<path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/>',
@@ -394,6 +395,7 @@ const RAIL = {
   customize: () => openCustomize(),
   assistants: () => showView("assistants"),
   companions: () => showView("companions"),
+  brainmap: () => showView("brainmap"),
   more: (btn) => showMenu(btn, [
     { icon: "search", label: "Search chats", desc: "Ctrl+K", act: openSearch },
     { icon: "archive", label: "Archived chats", act: () => openSettings("archived") },
@@ -407,6 +409,7 @@ const RAIL = {
 function renderRail() {
   const v = state.view;
   const active = v === "project" ? "projects" : v;
+  $("#rail-brain").hidden = !state.settings.brain;
   document.querySelectorAll("[data-rail]").forEach((b) => b.classList.toggle("active", b.dataset.rail === active));
 }
 document.querySelector("#rail").addEventListener("click", (e) => {
@@ -546,8 +549,9 @@ async function deleteConv(c) {
 // ---------------------------------------------------------------- views & topbar
 function showView(v) {
   state.view = v;
-  for (const id of ["chat", "projects", "project", "settings", "customize", "assistants", "review", "companions"]) $("#view-" + id).hidden = id !== v;
+  for (const id of ["chat", "projects", "project", "settings", "customize", "assistants", "review", "companions", "brainmap"]) $("#view-" + id).hidden = id !== v;
   if (v === "companions") renderCompanions();
+  if (v === "brainmap") renderBrainMap();
   if (v === "projects") renderProjects();
   if (v === "project") renderProjectPage();
   if (v === "assistants") renderAssistants();
@@ -2685,6 +2689,7 @@ async function renderSettingsSection() {
     html = head("Second brain", "One folder of notes for you and your AIs. Orbem and the PC assistant look things up in it and add to it. They never change or delete what you wrote.") +
       srow("Use the second brain", "Works with llama.cpp models. New facts, finished coding work and anything you ask to note down go in as well.", `<button class="switch${s.brain ? " on" : ""}" id="br-on" role="switch" aria-checked="${!!s.brain}" aria-label="Second brain"></button>`) +
       srow("Folder", `<span style="overflow-wrap:anywhere">${esc(b.folder || "")}</span>`, `<button class="ghost" id="br-pick">Change…</button><button class="ghost" id="br-show">Open folder</button>`) +
+      (s.brain ? srow("Brain map", "See your notes and how they connect", `<button class="ghost" id="br-map">Open map</button>`) : "") +
       srow("Obsidian", "The folder is an ordinary Obsidian vault. The first time, choose “Open folder as vault” in Obsidian and pick it.", "") +
       srow("Back up to GitHub", b.git ? `Uploads changes to the folder's repository, only while that is private, and never something that looks like a password or key.${b.note ? `<br>${esc(b.note)}` : ""}` : "This folder has no repository yet, so there is nowhere to back it up to.", sw("brain_backup", !!s.brain_backup && b.git) + (b.git ? `<button class="ghost" id="br-now">Back up now</button>` : "")) +
       srow("Chats", "Stay out of the notes unless you choose “Save to brain” in a chat's menu.", "");
@@ -3103,7 +3108,8 @@ settingsBody.addEventListener("click", async (e) => {
   if (segEl && t.dataset.v) { await saveSettings({ [segEl.dataset.seg]: t.dataset.v }).catch(() => {}); return renderSettingsSection(); }
   switch (t.id) {
     case "g-pc": await setPcControl(!state.settings.pc_control); return renderSettingsSection();
-    case "br-on": if (!state.settings.brain) await invoke("brain_create").catch((e) => showNote(errText(e), true)); await saveSettings({ brain: !state.settings.brain }).catch(() => {}); return renderSettingsSection();
+    case "br-on": if (!state.settings.brain) await invoke("brain_create").catch((e) => showNote(errText(e), true)); await saveSettings({ brain: !state.settings.brain }).catch(() => {}); renderRail(); return renderSettingsSection();
+    case "br-map": return showView("brainmap");
     case "br-pick": { const f = await invoke("pick_folder", {}).catch(() => null); if (f) await saveSettings({ brain_dir: f }).catch(() => {}); return renderSettingsSection(); }
     case "br-show": { const b = await invoke("brain_status"); return invoke("open_folder", { path: b.folder }).catch((e) => showNote(errText(e), true)); }
     case "br-now": t.disabled = true; showNote(await invoke("brain_backup_now").catch(errText)); return renderSettingsSection();

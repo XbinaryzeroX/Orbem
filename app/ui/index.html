@@ -53,6 +53,7 @@
       <button class="rail-btn" data-rail="companions" title="Companions: characters to talk to" data-icon="user"><span>Companions</span></button>
       <button class="rail-btn" data-rail="customize" title="Plugins & skills" data-icon="plug"><span>Plugins &amp; skills</span></button>
       <button class="rail-btn" data-rail="review" title="Code Review" data-icon="checkSquare"><span>Code review</span></button>
+      <button class="rail-btn" data-rail="brainmap" id="rail-brain" title="Brain map: your notes and how they connect" data-icon="network" hidden><span>Brain map</span></button>
       <button class="rail-btn" data-rail="more" title="More" data-icon="dots"><span>More</span></button>
     </nav>
     <aside id="sidebar" aria-label="Chats">
@@ -165,6 +166,10 @@
     <!-- assistants -->
     <section id="view-companions" class="view page" hidden>
       <div class="page-inner" id="companions-page"></div>
+    </section>
+
+    <section id="view-brainmap" class="view" hidden>
+      <div id="brainmap-page"></div>
     </section>
 
     <section id="view-assistants" class="view page" hidden>
@@ -289,5 +294,6 @@
 <script src="app.js"></script>
 <script src="voicefx.js"></script>
   <script src="live.js"></script>
+  <script src="brainmap.js"></script>
 </body>
 </html>

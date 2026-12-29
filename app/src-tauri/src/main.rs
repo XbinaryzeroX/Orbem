@@ -1617,6 +1617,17 @@ fn brain_status(state: State<'_, AppState>) -> Value {
     let d = brain::place(&s.brain_dir);
     json!({"folder": d.display().to_string(), "exists": d.is_dir(), "git": d.join(".git").exists(), "note": brain::note()})
 }
+/// The notes and the links between them, for the brain map.
+#[tauri::command]
+async fn brain_graph(state: State<'_, AppState>) -> R<Value> {
+    let d = brain::folder(&state.settings.lock().unwrap()).ok_or("The second brain is switched off. Turn it on in Settings.")?;
+    tauri::async_runtime::spawn_blocking(move || brain::graph(&d)).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn brain_note(state: State<'_, AppState>, note: String) -> R<String> {
+    let d = brain::folder(&state.settings.lock().unwrap()).ok_or("the second brain is switched off")?;
+    brain::show(&d, &note)
+}
 /// Make the folder with its first notes, if it isn't there yet.
 #[tauri::command]
 fn brain_create(state: State<'_, AppState>) -> R<()> {
@@ -2365,6 +2376,8 @@ fn main() {
             licenses,
             brain_status,
             brain_create,
+            brain_graph,
+            brain_note,
             brain_backup_now,
             brain_keep_chat,
             assistant::assistant_status,
