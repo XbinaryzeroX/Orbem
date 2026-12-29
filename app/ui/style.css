@@ -226,6 +226,11 @@ textarea.input { min-height: 110px; resize: vertical; line-height: 1.45; }
 .srow { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0; border-top: 1px solid var(--line); }
 .srow:last-child { border-bottom: 1px solid var(--line); }
 .srow .sl { min-width: 0; }
+/* beside an open side panel there is little room: controls go below their text instead of squeezing it */
+.srow:not(.stack) { flex-wrap: wrap; row-gap: 10px; }
+.srow:not(.stack) .sl { flex: 1 1 230px; }
+.srow:not(.stack) .sr { max-width: 100%; flex-wrap: wrap; }
+.srow .sr > .input { max-width: 100%; }
 .srow .sl b { display: block; font-weight: 550; }
 .srow .sl small { color: var(--muted); font-size: 12.5px; }
 .srow .sr { flex: none; display: flex; align-items: center; gap: 8px; }

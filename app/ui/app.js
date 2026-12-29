@@ -2691,7 +2691,7 @@ async function renderSettingsSection() {
   } else if (sec === "memory") {
     const mems = await invoke("list_memories").catch(() => []);
     const when = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-    html = head("Memory", "Facts Orbem remembers about you across chats. The model saves them when you tell it something lasting (or ask it to remember); new chats see what was saved before they began. Everything stays on this PC.") +
+    html = head("Memory", "Facts Orbem remembers about you across chats. The model saves them when you tell it something lasting (or ask it to remember); new chats see what was saved before they began. " + (s.brain ? "They are also added to your second brain." : "Everything stays on this PC.")) +
       srow("Use memory", "Let the model save and use memories", sw("memory", s.memory !== false)) +
       srow("Add a memory", "", `<input class="input" id="mem-new" placeholder="e.g. I prefer TypeScript over JavaScript"><button class="ghost" id="mem-add">Add</button>`) +
       `<div class="mem-list">${mems.length ? mems.slice().reverse().map((m) => `<div class="mem-row"><span>${esc(m.content)}</span><small>${when(m.created_at)}</small><button class="icon-btn" data-memdel="${m.id}" title="Forget this">${icon("trash")}</button></div>`).join("")
@@ -2765,7 +2765,8 @@ async function renderSettingsSection() {
       srow("Model", esc([state.status.model, state.status.adapter].filter(Boolean).join(" + ") || "not loaded"), "") +
       srow("Inference", esc(state.status.backend || ""), "") +
       srow("Device", esc(state.status.device || "not loaded"), "") +
-      srow("Privacy", "Chats, settings and the model never leave this PC. Links in replies aren't opened and images aren't loaded.", "");
+      srow("Open-source licences", "The libraries Orbem is built with", `<button class="ghost" id="ab-lic">Show</button>`) +
+      srow("Privacy", "Chats, settings and the model stay on this PC. Only what is in your second brain is uploaded, and only when you back that up to GitHub. Links in replies aren't opened and images aren't loaded.", "");
   }
   body.innerHTML = `<div class="inner">${html}</div>`;
   hydrateIcons(body);
@@ -3160,6 +3161,7 @@ settingsBody.addEventListener("click", async (e) => {
     case "model-hw": return openSettings("hardware");
     case "get-stop": return invoke("stop_download");
     case "get-use": return useDownloaded();
+    case "ab-lic": return void formDialog({ title: "Open-source licences", ok: "Close", wide: true, text: await invoke("licenses") });
     case "up-check": return checkUpdate(false);
     case "up-install": return installUpdate();
     case "up-restart": return invoke("restart_app").catch((err) => showNote(errText(err), true));

@@ -1603,6 +1603,12 @@ fn export_conversation(app: AppHandle, state: State<'_, AppState>, id: String) -
     Ok(path.display().to_string())
 }
 
+/// The licence texts of the libraries built into Orbem (made by licenses.py).
+#[tauri::command]
+fn licenses() -> &'static str {
+    include_str!("../licenses.txt")
+}
+
 // ---------- the second brain ----------
 
 #[tauri::command]
@@ -2356,6 +2362,7 @@ fn main() {
             add_memory,
             delete_memory,
             clear_memories,
+            licenses,
             brain_status,
             brain_create,
             brain_backup_now,

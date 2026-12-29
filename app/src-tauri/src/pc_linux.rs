@@ -328,6 +328,10 @@ struct State {
     elements: Vec<Element>,
     /// screen area of the last screenshot
     shot: Option<Rect>,
+    /// the used window's title, program and the window it belongs to, as last seen
+    seen: (String, u32, Window),
+    /// the used window was closed: nothing is clicked or typed until another one is chosen
+    lost: bool,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -353,7 +357,11 @@ impl State {
             if fg != self.win && usable(fg) && (x.owner(fg) == self.win || (x.pid(fg) != 0 && x.pid(fg) == x.pid(self.win))) {
                 self.win = fg; // its dialog
             }
+            self.lost = false;
             return Ok(self.win);
+        }
+        if self.lost {
+            return Err("the window you were using is closed. If there is more to do, choose one with pc_windows and pc_look, or pc_open.".into());
         }
         if x.app_windows().contains(&fg) {
             self.win = fg;
@@ -384,6 +392,7 @@ impl State {
         let win = self.current(x)?;
         self.elements.clear();
         let title = x.title(win);
+        self.seen = (title.clone(), x.pid(win), x.owner(win));
         let mut out = format!("Window: \"{title}\" ({})\n", x.app(win));
         let v = match a11y(&["tree", &x.pid(win).to_string(), &title]) {
             Ok(v) => v,
@@ -552,6 +561,20 @@ impl State {
             }
             last = now;
             sleep(250);
+        }
+        // The window is gone: go on in the one it belonged to, or another one of the same program. Never in whatever
+        // is in front now, because that is something the user has open.
+        if self.win != 0 && !x.app_windows().contains(&self.win) && !x.exists(self.win) {
+            let ((title, pid, owner), fg) = (self.seen.clone(), x.front());
+            let same = pid != 0 && x.exists(fg) && x.pid(fg) == pid;
+            if (owner == 0 || !x.exists(owner)) && !same {
+                self.win = 0;
+                self.lost = true;
+                self.elements.clear();
+                self.shot = None;
+                return Ok(format!("{done}\n\nThe window \"{title}\" is closed now."));
+            }
+            self.win = if owner != 0 && x.exists(owner) { owner } else { fg };
         }
         Ok(match self.look(x) {
             Ok(v) => format!("{done}\n\n{v}"),
@@ -893,6 +916,39 @@ mod tests {
         assert_eq!(desktop_entry(d).unwrap(), ("Kate".into(), "kate -b %U".into()));
         assert_eq!(exec_args("\"/opt/my app/run\" --x \"a b\" %F"), ["/opt/my app/run", "--x", "a b"]);
         assert!(desktop_entry(&d.replace("Exec=kate -b", "NoDisplay=true\nExec=kate -b")).is_none());
+    }
+
+    /// Closing a window must not lead into the one behind it. On a spare X server with a window manager:
+    /// DISPLAY=:7 <test binary> live_close --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_close() {
+        let window = |title: &str| {
+            let c = Command::new("python3").args(["-c", &format!("import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk; w=Gtk.Window(title='{title}'); \
+                w.set_default_size(400,200); w.add(Gtk.Entry()); w.connect('destroy',Gtk.main_quit); w.show_all(); Gtk.main()")]).spawn().unwrap();
+            sleep(2_000);
+            c
+        };
+        let (mut beta, mut alpha) = (window("Beta note"), window("Alpha note"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let go = |tool: &str, a: Value| run(tool, &a, &cancel).map(|r| r.0);
+        let list = go("pc_windows", json!({})).unwrap();
+        println!("{list}");
+        let n: u64 = list.lines().find(|l| l.contains("Alpha note")).unwrap().split('.').next().unwrap().trim().parse().unwrap();
+        assert!(go("pc_look", json!({"window": n})).unwrap().contains("Alpha note"));
+        let r = go("pc_keys", json!({"keys": "alt+f4"})).unwrap();
+        println!("{r}");
+        assert!(r.contains("\"Alpha note\" is closed now") && !r.contains("Beta"), "{r}");
+        for (tool, a) in [("pc_keys", json!({"keys": "alt+f4"})), ("pc_type", json!({"text": "x"})), ("pc_look", json!({}))] {
+            let r = go(tool, a);
+            assert!(r.as_ref().is_err_and(|e| e.contains("is closed")), "{tool}: {r:?}");
+        }
+        assert!(alpha.try_wait().unwrap().is_some() && beta.try_wait().unwrap().is_none(), "Alpha closed, Beta still open");
+        // another window can be chosen again
+        let list = go("pc_windows", json!({})).unwrap();
+        let n: u64 = list.lines().find(|l| l.contains("Beta note")).unwrap().split('.').next().unwrap().trim().parse().unwrap();
+        assert!(go("pc_look", json!({"window": n})).unwrap().contains("Beta note"));
+        let _ = beta.kill();
     }
 
     /// Uses the real mouse and keyboard of $DISPLAY: run it on a spare X server, never on a desktop in use.

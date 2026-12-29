@@ -37,5 +37,5 @@ To test it, use a spare X server, because it moves the real mouse: see `live_pc`
 
 ## Not available on Linux
 
-Dictation, read aloud and live voice depend on Windows. `update.cmd` only updates the
+Dictation, read aloud, live voice and the PC assistant ("Hey …") depend on Windows. `update.cmd` only updates the
 Windows app; use Settings → About instead.
