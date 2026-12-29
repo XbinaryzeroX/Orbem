@@ -319,6 +319,10 @@ impl Book {
         self.checked = Some(ok);
     }
 
+    pub fn changed_files(&self) -> usize {
+        self.files.len()
+    }
+
     /// The reply is over: write down what it was asked and what it did.
     pub fn finish(&self, asked: &str, answer: &str) -> Result<(), String> {
         if self.files.is_empty() && self.ran.is_empty() {

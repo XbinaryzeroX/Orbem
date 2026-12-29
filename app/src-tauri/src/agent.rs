@@ -57,6 +57,8 @@ pub struct Ctx {
     pub web: bool,
     /// the folder's finished work (Orbem Code, unless switched off in Settings)
     pub book: Option<crate::worklog::Book>,
+    /// the user's notes (brain.rs), when they share them
+    pub brain: Option<PathBuf>,
 }
 
 // ---- checkpoints: the original of every file a reply changes, so the reply can be undone ----
@@ -1428,6 +1430,16 @@ impl Run<'_> {
             self.tool_event(with(status, Some(&text)));
             return text;
         }
+        if crate::brain::is_tool(name) {
+            let r = match &self.ctx.brain {
+                None => Err("the second brain is switched off in Settings".to_string()),
+                Some(_) if name == "brain_add" && self.ctx.mode == "plan" => Err("plan mode: nothing is written. Say what you would note down.".into()),
+                Some(d) => crate::brain::run(d, name, &args),
+            };
+            let (status, text) = match r { Ok(t) => ("done", t), Err(e) => ("error", format!("Error: {e}")) };
+            self.tool_event(with(status, Some(&text)));
+            return cap(text);
+        }
         if name == "spawn_subagent" {
             self.tool_event(with("running", None));
             let task = args["task"].as_str().unwrap_or("").to_string();
@@ -1694,6 +1706,10 @@ pub fn prepare(ctx: &Ctx, msgs: &mut Vec<Value>, kind: Tools) -> Vec<Value> {
         sys.push_str("\n\n");
         sys.push_str(MEMORY_PROMPT);
     }
+    if let Some(d) = ctx.brain.as_ref().filter(|_| kind != Tools::Research) {
+        sys.push_str("\n\n");
+        sys.push_str(&crate::brain::prompt(d));
+    }
     let pc = ctx.pc.filter(|_| kind != Tools::Research);
     if let Some(vision) = pc {
         sys.push_str("\n\n");
@@ -1735,6 +1751,9 @@ pub fn prepare(ctx: &Ctx, msgs: &mut Vec<Value>, kind: Tools) -> Vec<Value> {
     }
     if ctx.memory && kind != Tools::Research {
         tools.push(memory_tool_spec());
+    }
+    if ctx.brain.is_some() && kind != Tools::Research {
+        tools.extend(crate::brain::tool_specs());
     }
     if !ctx.docs.is_empty() {
         tools.push(docs_tool_spec());
@@ -2264,7 +2283,7 @@ mod tests {
     }
 
     fn ctx(dir: &Path) -> Ctx {
-        Ctx { dir: dir.to_path_buf(), roots: vec![dir.to_path_buf()], mode: "auto".into(), ultracode: false, persist: false, checkpoint: Some(dir.join(".ckpt")), research: false, memory: false, docs: vec![], pc: None, web: true, book: None }
+        Ctx { dir: dir.to_path_buf(), roots: vec![dir.to_path_buf()], mode: "auto".into(), ultracode: false, persist: false, checkpoint: Some(dir.join(".ckpt")), research: false, memory: false, docs: vec![], pc: None, web: true, book: None, brain: None }
     }
 
     #[test]

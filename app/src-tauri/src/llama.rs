@@ -329,7 +329,7 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             port,
             s: &s,
             ctx: crate::agent::Ctx { dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on, persist: s.persist,
-                checkpoint: engine.log_path.parent().map(|d| d.join("checkpoints").join(&gen_id)), research, memory: s.memory, docs, pc: crate::pc_control(&s), web: s.web_search, book },
+                checkpoint: engine.log_path.parent().map(|d| d.join("checkpoints").join(&gen_id)), research, memory: s.memory, docs, pc: crate::pc_control(&s), web: s.web_search, book, brain: crate::brain::folder(&s) },
             cancel: Arc::clone(&flag),
             thinking: !companion && (eff.thinking || (s.ultracode && tools_on) || research),
             slot: if companion { 1 } else { 0 },
@@ -360,11 +360,19 @@ pub fn generate(engine: &Arc<Engine>, port: u16, gen_id: String, conversation_id
             asked,
             answer: String::new(),
         };
-        let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control { crate::agent::Tools::Chat } else { crate::agent::Tools::None };
+        let kind = if companion { crate::agent::Tools::None } else if research { crate::agent::Tools::Research } else if tools_on { crate::agent::Tools::Code } else if s.web_search || s.pc_control || s.brain { crate::agent::Tools::Chat } else { crate::agent::Tools::None };
         let result = crate::agent::run_reply(&mut run, msgs, kind);
         crate::agent::forget_notes(&gen_id);
         if let Some(Err(e)) = run.ctx.book.as_ref().map(|b| b.finish(&run.asked, &run.answer)) {
             engine.log_line(&format!("[orbem] {e}"));
+        }
+        // the day's note gets a line about finished work: what was done, not what was asked
+        if let (Some(d), true) = (&run.ctx.brain, run.ctx.book.as_ref().is_some_and(|b| b.changed_files() > 0)) {
+            let did: String = run.answer.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect();
+            let folder = run.ctx.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Err(e) = crate::brain::add(d, "today", "", &format!("Orbem Code in {folder}: {did}")) {
+                engine.log_line(&format!("[orbem] second brain: {e}"));
+            }
         }
         run.pc = None; // done using the PC: stop watching Esc, take the bar away
         let secs = run.t0.elapsed().as_secs_f64();

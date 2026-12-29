@@ -501,6 +501,7 @@ function convMenu(anchor, c) {
     { icon: "pencil", label: "Rename", act: () => renameConv(c) },
     { icon: "folder", label: "Move to project", act: () => moveMenu(anchor, c) },
     { icon: "export", label: "Export as Markdown", act: () => exportConv(c) },
+    ...(state.settings.brain ? [{ icon: "brain", label: "Save to brain", act: () => invoke("brain_keep_chat", { id: c.id }).then((n) => showNote(`Saved to your notes: ${n}`)).catch((e) => showNote(errText(e), true)) }] : []),
     ...(c.mode === "code" ? [{ icon: "check", label: "Finished work…", act: () => openSettings("worklog") }] : []),
     { icon: "archive", label: c.archived ? "Unarchive" : "Archive", act: () => archiveConv(c, !c.archived) },
     "sep",
@@ -1274,12 +1275,16 @@ function assistantShell() {
 const TOOL_LABEL = { list_files: ["Listed", "folder"], read_file: ["Read", "file"], search_files: ["Searched", "search"],
   write_file: ["Wrote", "file"], edit_file: ["Edited", "pencil"], run_command: ["Ran", "terminal"], spawn_subagent: ["Helper agent", "user"],
   canvas: ["Canvas", "pencil"], web_search: ["Searched the web", "globe"], read_page: ["Read", "globe"], remember: ["Saved to memory", "brain"],
+  brain_search: ["Looked in your notes", "brain"], brain_read: ["Read your note", "brain"], brain_add: ["Noted down", "brain"],
   find_files: ["Found files", "search"], check_command: ["Checked on", "terminal"], ask_user: ["Asked you", "info"], user_note: ["Read your message", "user"], run_check: ["Your check", "checkSquare"],
   pc_windows: ["Listed open windows", "cpu"], pc_open: ["Opened", "cpu"], pc_look: ["Looked at", "search"], pc_click: ["Clicked", "cpu"],
   pc_type: ["Typed", "keyboard"], pc_keys: ["Pressed", "keyboard"], pc_scroll: ["Scrolled", "cpu"] };
 function toolSummary(t) {
   const a = t.args || {};
   if (t.name === "run_command" || t.name === "run_check") return a.command;
+  if (t.name === "brain_search") return a.query;
+  if (t.name === "brain_read") return a.note;
+  if (t.name === "brain_add") return a.text;
   if (t.name === "find_files") return a.pattern;
   if (t.name === "check_command") return `background command ${a.id || ""}`;
   if (t.name === "ask_user") return a.question;
@@ -2492,7 +2497,7 @@ ui.pill.addEventListener("click", () => toggleStatusPanel());
 
 // ---------------------------------------------------------------- settings page
 const SECTIONS = [
-  { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" },
+  { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" }, { id: "brain", label: "Second brain", icon: "database" },
   { grp: "App" }, { id: "general", label: "General", icon: "gear" }, { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "assistant", label: "PC assistant", icon: "bolt" }, { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
   { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" }, { id: "hardware", label: "GPU, CPU & RAM", icon: "chart" }, { id: "models", label: "Get models", icon: "plus" },
@@ -2675,6 +2680,14 @@ async function renderSettingsSection() {
         `<div class="mcp-form"><input class="input" id="mcp-name" placeholder="Name (e.g. github)"><input class="input" id="mcp-cmd" placeholder="Command line">
          <textarea class="input" id="mcp-env" rows="2" placeholder="Environment (optional), e.g. GITHUB_PERSONAL_ACCESS_TOKEN=…"></textarea><button class="ghost" id="mcp-add">Add and connect</button></div>`, true) +
       srow("Import from Claude Desktop", "Adds the command-line connectors from Claude Desktop's config, switched off", `<button class="ghost" id="mcp-import">Import</button>`);
+  } else if (sec === "brain") {
+    const b = await invoke("brain_status").catch(() => ({}));
+    html = head("Second brain", "One folder of notes for you and your AIs. Orbem and the PC assistant look things up in it and add to it. They never change or delete what you wrote.") +
+      srow("Use the second brain", "Works with llama.cpp models. New facts, finished coding work and anything you ask to note down go in as well.", `<button class="switch${s.brain ? " on" : ""}" id="br-on" role="switch" aria-checked="${!!s.brain}" aria-label="Second brain"></button>`) +
+      srow("Folder", `<span style="overflow-wrap:anywhere">${esc(b.folder || "")}</span>`, `<button class="ghost" id="br-pick">Change…</button><button class="ghost" id="br-show">Open folder</button>`) +
+      srow("Obsidian", "The folder is an ordinary Obsidian vault. The first time, choose “Open folder as vault” in Obsidian and pick it.", "") +
+      srow("Back up to GitHub", b.git ? `Uploads changes to the folder's repository, only while that is private, and never something that looks like a password or key.${b.note ? `<br>${esc(b.note)}` : ""}` : "This folder has no repository yet, so there is nowhere to back it up to.", sw("brain_backup", !!s.brain_backup && b.git) + (b.git ? `<button class="ghost" id="br-now">Back up now</button>` : "")) +
+      srow("Chats", "Stay out of the notes unless you choose “Save to brain” in a chat's menu.", "");
   } else if (sec === "memory") {
     const mems = await invoke("list_memories").catch(() => []);
     const when = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -3089,6 +3102,10 @@ settingsBody.addEventListener("click", async (e) => {
   if (segEl && t.dataset.v) { await saveSettings({ [segEl.dataset.seg]: t.dataset.v }).catch(() => {}); return renderSettingsSection(); }
   switch (t.id) {
     case "g-pc": await setPcControl(!state.settings.pc_control); return renderSettingsSection();
+    case "br-on": if (!state.settings.brain) await invoke("brain_create").catch((e) => showNote(errText(e), true)); await saveSettings({ brain: !state.settings.brain }).catch(() => {}); return renderSettingsSection();
+    case "br-pick": { const f = await invoke("pick_folder", {}).catch(() => null); if (f) await saveSettings({ brain_dir: f }).catch(() => {}); return renderSettingsSection(); }
+    case "br-show": { const b = await invoke("brain_status"); return invoke("open_folder", { path: b.folder }).catch((e) => showNote(errText(e), true)); }
+    case "br-now": t.disabled = true; showNote(await invoke("brain_backup_now").catch(errText)); return renderSettingsSection();
     case "as-on": await setAssistant(!state.settings.assistant); return renderSettingsSection();
     case "as-try": return invoke("assistant_toggle");
     case "as-hear": return hearAssistant();

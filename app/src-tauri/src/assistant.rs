@@ -164,7 +164,7 @@ pub fn start(app: &AppHandle, s: &Settings) {
 /// Let the model read its instructions once, so the first question is answered as fast as the others.
 fn warm(app: &AppHandle) {
     let Some((port, vision)) = state().server.as_ref().map(|s| (s.port, s.vision)) else { return };
-    let body = json!({"messages": [{"role": "system", "content": system(app, vision)}, {"role": "user", "content": "hi"}], "tools": tools(vision),
+    let body = json!({"messages": [{"role": "system", "content": system(app, vision)}, {"role": "user", "content": "hi"}], "tools": tools(vision, app.state::<crate::AppState>().settings.lock().unwrap().brain),
         "max_tokens": 1, "cache_prompt": true, "chat_template_kwargs": {"enable_thinking": false}});
     let _ = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions")).header("Content-Type", "application/json").send(body.to_string());
 }
@@ -465,12 +465,12 @@ To answer what is in a file, find it with find_on_pc and then call read_file wit
 When the user wants something done, do it with your tools instead of explaining how, then say in one sentence what you did.\n\
 To open a file, find it with find_on_pc, then call pc_open with its number from that list. Windows settings open directly with pc_open and an address like \
 ms-settings:display, ms-settings:bluetooth, ms-settings:sound, ms-settings:network, ms-settings:windowsupdate or ms-settings:appsfeatures.\n\
-In Calculator, type the whole sum at once with pc_type and end it with =, for example 7+5=. Then read the result from the window. Typing and shortcuts are quicker than many clicks.\n\
+Work out sums yourself. Open Calculator only when the user says so; there, type the whole sum at once with pc_type and end it with =, for example 7+5=. Then read the result from the window. Typing and shortcuts are quicker than many clicks.\n\
 To close an app or switch to it: pc_windows, then pc_look with that window's number, then click its Close button if it should close. Close only what the user named.\n\
 Bigger jobs, like writing a program, a long text or a report, go to the big model with hand_over.\n\
 Save lasting facts the user tells you about themselves with remember.";
 
-fn tools(vision: bool) -> Vec<Value> {
+fn tools(vision: bool, brain: bool) -> Vec<Value> {
     let f = |name: &str, desc: &str, props: Value, required: &[&str]| json!({"type": "function", "function": {"name": name, "description": desc,
         "parameters": {"type": "object", "properties": props, "required": required}}});
     let mut t = vec![
@@ -480,10 +480,13 @@ fn tools(vision: bool) -> Vec<Value> {
         f("read_file", "Read a text or PDF file, only in folders the user allowed.", json!({"path": {"type": "string", "description": "its number from the newest find_on_pc list, or the full path"}}), &["path"]),
         f("search_in_files", "Find files that contain a text, only in folders the user allowed.", json!({"text": {"type": "string"}}), &["text"]),
         f("set_volume", "Set the PC's sound volume. 0 mutes it.", json!({"percent": {"type": "integer"}}), &["percent"]),
-        f("remember", "Save one lasting fact about the user, in one short sentence.", json!({"fact": {"type": "string"}}), &["fact"]),
+        f("remember", "Save one lasting fact about the user as a person, in one short sentence. Not for decisions about a project.", json!({"fact": {"type": "string"}}), &["fact"]),
         f("hand_over", "Give a bigger job to the big model in Orbem's main window. It sees only this text, so make it complete.",
             json!({"task": {"type": "string"}, "kind": {"type": "string", "enum": ["chat", "code"], "description": "code: it works with files and commands"}}), &["task", "kind"]),
     ];
+    if brain {
+        t.extend(crate::brain::tool_specs());
+    }
     t.extend(pc::tool_specs(vision));
     t
 }
@@ -494,6 +497,9 @@ fn system(app: &AppHandle, vision: bool) -> String {
     let mut p = format!("{RULES}\nYour name is {}.\n\n{}\n\nThis PC:\n{}", s.assistant_name.trim(), pc::prompt(vision), mypc::overview());
     if !s.assistant_folders.is_empty() {
         p.push_str(&format!("\nFolders whose files you may read: {}", s.assistant_folders.join(", ")));
+    }
+    if let Some(d) = crate::brain::folder(&s) {
+        p.push_str(&format!("\n\n{}", crate::brain::prompt(&d)));
     }
     if !s.call_me.trim().is_empty() {
         p.push_str(&format!("\nCall the user {}.", s.call_me.trim()));
@@ -516,6 +522,9 @@ fn label(name: &str, a: &Value) -> String {
         "search_in_files" => format!("Searching files for {}", s("text")),
         "set_volume" => format!("Setting the volume to {}%", a["percent"]),
         "remember" => "Saving to memory".into(),
+        "brain_search" => format!("Looking in your notes for {}", s("query")),
+        "brain_read" => format!("Reading your note {}", s("note")),
+        "brain_add" => "Noting it down".into(),
         "hand_over" => "Giving this to the big model".into(),
         "pc_open" => format!("Opening {}", s("target")),
         "pc_windows" => "Looking at the open windows".into(),
@@ -545,7 +554,7 @@ fn meant(asked: &str, t: &pc::Target, front: &str) -> bool {
 }
 
 fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, cancel: &Arc<AtomicBool>, chat: &mut Vec<Value>) -> Result<(), String> {
-    let tools = tools(vision);
+    let tools = tools(vision, app.state::<crate::AppState>().settings.lock().unwrap().brain);
     let system = json!({"role": "system", "content": system(app, vision)});
     let mut session: Option<pc::Session> = None;
     let mut rounds = repeat::Rounds::default();
@@ -621,7 +630,7 @@ fn answer(app: &AppHandle, asked: &(String, String), port: u16, vision: bool, ca
 /// The answer says that something was done on the PC just now.
 fn claims_action(text: &str) -> bool {
     let t = format!(" {} ", repeat::plain(&text.replace(['\'', '’'], "")));
-    const DID: [&str; 22] = ["opened", "closed", "launched", "started", "clicked", "typed", "pressed", "set", "muted", "unmuted", "saved", "changed", "switched", "turned",
+    const DID: [&str; 23] = ["opened", "closed", "launched", "started", "clicked", "typed", "pressed", "set", "muted", "unmuted", "saved", "noted", "changed", "switched", "turned",
         "handed", "moved", "deleted", "sent", "played", "paused", "enabled", "disabled"];
     ["i have", "ive", "i have now", "ive now", "i have just", "ive just", "i"].iter().any(|i| DID.iter().any(|d| t.contains(&format!(" {i} {d} "))))
         || ["it is done", "is now open", "are now open", "is open now", "is now closed", "is now set", "is now muted"].iter().any(|p| t.contains(&format!(" {p} ")))
@@ -718,6 +727,10 @@ fn use_tool(app: &AppHandle, asked: &(String, String), id: &str, name: &str, arg
             let _ = app.emit_to("main", "assistant-handover", json!({"task": text("task"), "kind": text("kind")}));
             Ok("Handed over. Orbem's main window works on it now. Tell the user that in one sentence.".into())
         }
+        n if crate::brain::is_tool(n) => match crate::brain::folder(&s) {
+            Some(d) => crate::brain::run(&d, n, &a),
+            None => Err("the second brain is switched off in Orbem's settings".into()),
+        },
         n if pc::is_tool(n) => {
             use pc::Gate;
             // switching the assistant on was the OK for ordinary steps; risky ones still ask, whatever the permission mode in chats
@@ -920,7 +933,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_known_and_labelled() {
-        let t = tools(true);
+        let t = tools(true, true);
         let names: Vec<&str> = t.iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
         for n in ["find_on_pc", "pc_info", "read_file", "set_volume", "hand_over", "pc_open", "pc_click"] {
             assert!(names.contains(&n), "{n}");

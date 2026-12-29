@@ -3,6 +3,7 @@
 
 mod agent;
 mod assistant;
+mod brain;
 mod browser;
 mod compact;
 mod db;
@@ -502,8 +503,8 @@ async fn compact_chat(app: &AppHandle, conversation_id: String, focus: Option<St
     let (dir, roots) = agent_folder(&state.engine, &conversation_id);
     let book = (tools_on && s.work_log).then(|| worklog::Book::new(worklog_dir(&state), dir.clone(), &conversation_id, ""));
     let actx = agent::Ctx { book, dir, roots, mode: s.permission_mode.clone(), ultracode: s.ultracode && tools_on, persist: s.persist, checkpoint: None, research: false, memory: s.memory,
-        docs: conversation_documents(&state.engine, &conversation_id), pc: pc_control(&s), web: s.web_search };
-    let kind = if tools_on { agent::Tools::Code } else if s.web_search || s.pc_control { agent::Tools::Chat } else { agent::Tools::None };
+        docs: conversation_documents(&state.engine, &conversation_id), pc: pc_control(&s), web: s.web_search, brain: brain::folder(&s) };
+    let kind = if tools_on { agent::Tools::Code } else if s.web_search || s.pc_control || s.brain { agent::Tools::Chat } else { agent::Tools::None };
     let tools = agent::prepare(&actx, &mut msgs, kind);
     // Fit the actual system prompt and reserve the smaller generation budget.
     // Keep as many source turns as possible for the initial extraction of rules.
@@ -944,6 +945,11 @@ pub(crate) fn remember(engine: &Arc<Engine>, fact: &str) -> R<String> {
         return Ok("Already in memory.".into());
     }
     db.add_memory(&fact, conv.as_deref())?;
+    if let Some(d) = brain::folder(&state.settings.lock().unwrap()) {
+        if let Err(e) = brain::about(&d, &fact) {
+            engine.log_line(&format!("[orbem] second brain: {e}"));
+        }
+    }
     let _ = tauri::Emitter::emit(engine.app(), "memory-changed", ());
     Ok(format!("Saved to memory: {fact}"))
 }
@@ -1597,6 +1603,33 @@ fn export_conversation(app: AppHandle, state: State<'_, AppState>, id: String) -
     Ok(path.display().to_string())
 }
 
+// ---------- the second brain ----------
+
+#[tauri::command]
+fn brain_status(state: State<'_, AppState>) -> Value {
+    let s = state.settings.lock().unwrap().clone();
+    let d = brain::place(&s.brain_dir);
+    json!({"folder": d.display().to_string(), "exists": d.is_dir(), "git": d.join(".git").exists(), "note": brain::note()})
+}
+/// Make the folder with its first notes, if it isn't there yet.
+#[tauri::command]
+fn brain_create(state: State<'_, AppState>) -> R<()> {
+    let d = brain::place(&state.settings.lock().unwrap().brain_dir);
+    if d.is_dir() { Ok(()) } else { brain::create(&d) }
+}
+#[tauri::command]
+async fn brain_backup_now(state: State<'_, AppState>) -> R<String> {
+    let d = brain::place(&state.settings.lock().unwrap().brain_dir);
+    tauri::async_runtime::spawn_blocking(move || brain::backup_now(&d)).await.map_err(|e| e.to_string())
+}
+/// Keep a chat in the notes. Returns the note's name.
+#[tauri::command]
+fn brain_keep_chat(state: State<'_, AppState>, id: String) -> R<String> {
+    let d = brain::folder(&state.settings.lock().unwrap()).ok_or("the second brain is switched off")?;
+    let (title, md) = state.db.lock().unwrap().export_markdown(&id)?;
+    brain::keep_chat(&d, &title, &md)
+}
+
 /// Saves every chat, message and project as JSON in your Downloads folder.
 #[tauri::command]
 fn export_all(app: AppHandle, state: State<'_, AppState>) -> R<String> {
@@ -2198,6 +2231,7 @@ fn main() {
             rescan_plugins(&state);
             apply_backdrop(app.handle(), &settings.backdrop);
             app.manage(state);
+            brain::watch(app.handle().clone());
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 assistant::at_start(&handle, &settings); // first, so the big model takes the room that is left
@@ -2322,6 +2356,10 @@ fn main() {
             add_memory,
             delete_memory,
             clear_memories,
+            brain_status,
+            brain_create,
+            brain_backup_now,
+            brain_keep_chat,
             assistant::assistant_status,
             assistant::assistant_toggle,
             assistant::assistant_call,

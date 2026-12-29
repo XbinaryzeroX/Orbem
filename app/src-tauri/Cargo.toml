@@ -1,6 +1,6 @@
 [package]
 name = "orbem"
-version = "0.4.2"
+version = "0.5.0"
 description = "Orbem: local desktop chat and coding agent (Granite, Qwen, Gemma and more)"
 edition = "2021"
 publish = false

@@ -160,6 +160,11 @@ pub struct Settings {
     pub check_commands: std::collections::BTreeMap<String, String>,
     /// PC control: the model may open apps, click and type on this PC (off until you switch it on).
     pub pc_control: bool,
+    /// The second brain (brain.rs): shared Markdown notes; empty folder: "Orbem Brain" in Documents.
+    pub brain: bool,
+    pub brain_dir: String,
+    /// back them up to their private GitHub repository
+    pub brain_backup: bool,
     /// The PC assistant (assistant.rs): a small model of its own, in a bar that a shortcut opens.
     pub assistant: bool,
     pub assistant_keys: String,
@@ -236,6 +241,9 @@ impl Default for Settings {
             allow_rules: Default::default(),
             check_commands: Default::default(),
             pc_control: false,
+            brain: false,
+            brain_dir: String::new(),
+            brain_backup: false,
             assistant: false,
             assistant_keys: crate::assistant::KEYS[0].into(),
             assistant_model: String::new(),

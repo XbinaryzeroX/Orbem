@@ -100,6 +100,13 @@ fails with a clear message.
 - **Talk to it while it works** (llama.cpp models): Enter sends a message into the running reply. It stops thinking or writing,
   answers or changes course, then carries on; a running command finishes first. Alt+Enter waits until the reply is done.
   The status line says what it is doing in at most 10 words.
+- **Second brain** (off until you turn it on in Settings → Second brain): one folder of Markdown notes, an ordinary
+  [Obsidian](https://obsidian.md) vault, that you and your assistants share.
+  - Chats, Orbem Code and the PC assistant search it before they answer questions about you, your projects and earlier decisions. They
+    add new facts, decisions, ideas ("note this down") and finished coding work, and never change or delete what is there.
+  - Chats stay out unless you choose **Save to brain** in a chat's menu.
+  - It can back itself up to the folder's GitHub repository with [GitHub CLI](https://cli.github.com/), a minute or two after a change. It
+    checks before every upload that the repository is private, and stops when something looks like a password, key or card number.
 - **PC assistant** (Windows, off until you turn it on in Settings → PC assistant): a small model of its own in a bar that a shortcut
   (Ctrl+Shift+Space) opens over any app while Orbem is open. Type or talk.
   - It finds files and apps by name, says what the PC has, what is running and what fills the drive, opens apps, files and Windows
