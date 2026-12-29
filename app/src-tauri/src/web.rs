@@ -152,6 +152,100 @@ pub fn search_text(query: &str) -> Result<String, String> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------- for the PC assistant: short, for a small model
+
+/// The results it saw last. It reads pages by their number only, so nothing it read can send it to an address of its own.
+static SEEN: std::sync::Mutex<Vec<Hit>> = std::sync::Mutex::new(Vec::new());
+
+/// About something that just happened: then the dated headlines are needed, whether the model asked for them or not.
+pub fn is_recent(text: &str) -> bool {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "score" | "scores" | "won" | "win" | "wins" | "lost" | "game" | "match" | "latest" | "newest" | "news" | "today" | "yesterday" | "tonight" | "standings"))
+}
+
+pub fn for_assistant(query: &str, news: bool) -> Result<String, String> {
+    let mut dated = if news { headlines(query).unwrap_or_default() } else { vec![] };
+    // headlines alone rarely hold a score or a detail, so the ordinary results come with them
+    let hits = search(query, if dated.is_empty() { 6 } else { 4 });
+    let hits = match hits {
+        Err(e) if dated.is_empty() => return Err(e),
+        h => h.unwrap_or_default(),
+    };
+    let first = dated.len();
+    dated.extend(hits);
+    let today = chrono::Local::now().format("%A, %B %-d, %Y");
+    let mut out = if first > 0 { format!("Today is {today}. The latest game or event is the one with the newest date. Newest headlines:") } else { format!("Today is {today}. Web results:") };
+    for (i, h) in dated.iter().enumerate() {
+        if i == first && first > 0 {
+            out.push_str("\nWeb results:");
+        }
+        let site = h.url.split('/').nth(2).unwrap_or("").trim_start_matches("www.");
+        out.push_str(&format!("\n{}. {}{}{}", i + 1, h.title.chars().take(160).collect::<String>(), if i < first { String::new() } else { format!(" ({site})") },
+            if h.snippet.is_empty() { String::new() } else { format!(": {}", h.snippet.chars().take(320).collect::<String>()) }));
+    }
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = dated;
+    Ok(out)
+}
+
+/// The parts of a page that have to do with the question.
+pub fn page_for_assistant(number: usize, question: &str) -> Result<String, String> {
+    let hit = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(number.wrapping_sub(1)).cloned().ok_or("that number isn't in the newest results. Call web_search first")?;
+    if hit.url.contains("//news.google.com/") {
+        return Err("a headline can't be opened. Read one of the web results instead, or search for the headline's words without news".into());
+    }
+    let (title, text) = crate::browser::fetch_text(&hit.url)?;
+    Ok(format!("{title}\n{}", fitting(&text, question, 6_000)))
+}
+/// The start of a text, and the lines around the question's words, in their order.
+fn fitting(text: &str, question: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let words: Vec<String> = question.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(str::to_string).collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut score: Vec<(usize, usize)> = lines.iter().enumerate().map(|(i, l)| {
+        let l = l.to_lowercase();
+        (words.iter().filter(|w| l.contains(w.as_str())).count() * 3 + usize::from(i < 12) * 2 + usize::from(l.chars().any(|c| c.is_ascii_digit())), i)
+    }).collect();
+    // a line's neighbours matter as well
+    let near: Vec<usize> = (0..score.len()).map(|i| score[i].0 * 2 + score.get(i.wrapping_sub(1)).map_or(0, |s| s.0) + score.get(i + 1).map_or(0, |s| s.0)).collect();
+    score.iter_mut().enumerate().for_each(|(i, s)| s.0 = near[i]);
+    score.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let (mut take, mut size) = (vec![], 0);
+    for (_, i) in score {
+        let n = lines[i].chars().count().min(800) + 1;
+        if size + n > most {
+            break;
+        }
+        size += n;
+        take.push(i);
+    }
+    take.sort_unstable();
+    take.iter().map(|i| lines[*i].chars().take(800).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+/// Google News' public feed: headlines with their source and time, no key.
+fn headlines(query: &str) -> Result<Vec<Hit>, String> {
+    let q = query.trim();
+    let url = if q.is_empty() || ["news", "latest news", "top news", "today's news", "news today", "headlines"].contains(&q.to_lowercase().as_str()) { "https://news.google.com/rss".to_string() }
+        else { format!("https://news.google.com/rss/search?q={}+when:7d", enc(q)) };
+    let t = agent().get(&url).call().and_then(|mut r| r.body_mut().read_to_string()).map_err(|e| e.to_string())?;
+    Ok(parse_feed(&t, 8))
+}
+fn parse_feed(xml: &str, max: usize) -> Vec<Hit> {
+    let part = |i: &str, tag: &str| {
+        let a = i.find(&format!("<{tag}>"))? + tag.len() + 2;
+        Some(unhtml(&i[a..a + i[a..].find(&format!("</{tag}>"))?].replace("<![CDATA[", "").replace("]]>", "")))
+    };
+    let mut v: Vec<(i64, Hit)> = xml.split("<item>").skip(1).filter_map(|i| {
+        let d = chrono::DateTime::parse_from_rfc2822(&part(i, "pubDate")?).ok()?;
+        Some((d.timestamp(), Hit { title: format!("{} ({})", part(i, "title")?, d.with_timezone(&chrono::Local).format("%A, %B %-d, %-I:%M %p")), url: part(i, "link")?, snippet: String::new() }))
+    }).take(40).collect();
+    // the feed puts what fits best first; of those, the newest
+    v.truncate(max * 2);
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
+    v.into_iter().take(max).map(|x| x.1).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +260,37 @@ mod tests {
         assert_eq!(h[0].title, "Learn Rust");
         assert_eq!(h[0].snippet, "The Rust book & more.");
         assert_eq!(enc("a b&c"), "a+b%26c");
+    }
+
+    #[test]
+    fn what_needs_headlines() {
+        assert!(is_recent("who won the last lakers game") && is_recent("Any news?") && !is_recent("price of milk") && !is_recent("who wrote dune"));
+    }
+
+    #[test]
+    fn headlines_with_their_time() {
+        let item = |t: &str, d: &str| format!("<item><title>{t}</title><link>https://news.example/{}</link><pubDate>{d}</pubDate></item>", t.len());
+        let h = parse_feed(&format!("<rss><title>x</title>{}{}{}</rss>", item("Old &amp; dull", "Mon, 21 Dec 2026 10:00:00 GMT"), item("New", "Mon, 28 Dec 2026 10:00:00 GMT"), item("No date", "soon")), 5);
+        assert_eq!(h.len(), 2);
+        assert!(h[0].title.starts_with("New (Monday, December 28") && h[1].title.starts_with("Old & dull (") && h[0].url == "https://news.example/3", "{h:?}");
+    }
+
+    #[test]
+    fn keeps_the_fitting_part_of_a_long_page() {
+        let mut lines: Vec<String> = (0..400).map(|i| format!("filler line number {i} about nothing at all")).collect();
+        lines[300] = "The museum closes at 6 pm on Sundays".into();
+        let t = fitting(&lines.join("\n"), "when does the museum close on sunday", 2_000);
+        assert!(t.contains("closes at 6 pm") && t.chars().count() <= 2_000 && t.starts_with("filler line number 0"));
+        assert_eq!(fitting("short", "x", 100), "short");
+    }
+
+    #[test]
+    #[ignore] // reaches the internet
+    fn live_for_assistant() {
+        for (q, news) in [("Lakers last game score", true), ("news", true), ("price of a gallon of milk", false)] {
+            println!("{}\n", for_assistant(q, news).unwrap());
+        }
+        println!("{}", page_for_assistant(1, "price of milk").unwrap());
     }
 
     #[test]

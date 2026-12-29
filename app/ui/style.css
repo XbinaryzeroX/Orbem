@@ -1024,6 +1024,10 @@ dialog[open]::backdrop { animation: fade-in .3s var(--ease-out-soft); }
 .canvas-card small { color: var(--faint); font-size: 12px; }
 
 .mcp-form { display: grid; gap: 8px; width: 100%; }
+.mcp-form p { margin: 0; }
+.mail-form { max-width: 460px; } .mail-form .input { width: 100%; max-width: none; } .mail-form p:empty { display: none; }
+.ml-servers { display: grid; grid-template-columns: 1fr 90px; gap: 8px; } .ml-servers[hidden] { display: none; }
+.link { padding: 0; border: 0; background: none; font: inherit; color: var(--text); text-decoration: underline; cursor: pointer; }
 .mem-row .bad { color: var(--bad); }
 
 /* /image results */

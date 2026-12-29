@@ -25,6 +25,14 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
 .bad { margin: 0 0 8px; }
 #ask { display: flex; align-items: center; gap: 14px; margin: 6px 12px 2px; padding: 10px 10px 10px 14px; border: 1px solid var(--edge); border-radius: 14px; }
 #ask p { flex: 1; margin: 0; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; } #ask div { display: flex; gap: 6px; }
+#mail { display: grid; gap: 2px; margin: 6px 12px 2px; padding: 8px 14px 10px; border: 1px solid var(--edge); border-radius: 14px; flex: none; }
+#mail label { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--edge); }
+#mail label span { width: 52px; flex: none; color: var(--muted); font-size: 13px; }
+#mail input, #mail select, #mail textarea { flex: 1; min-width: 0; font: inherit; color: inherit; background: none; border: 0; outline: none; padding: 6px 0; }
+#mail select option { background: #222; color: #f2f2f2; } [data-theme=light] #mail select option { background: #fff; color: #161616; }
+#mail textarea { height: 132px; resize: none; padding: 8px 0; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+#mail :is(input, select, textarea):focus-visible { outline: none; } #mail label:focus-within { border-bottom-color: var(--text); }
+#mail div { display: flex; align-items: center; gap: 6px; } #mail-say { flex: 1; margin: 0; font-size: 13px; color: var(--muted); }
 .quiet, .solid { height: 32px; padding: 0 14px; border-radius: 10px; font-weight: 600; }
 .quiet:hover { background: var(--hover); } .solid { background: var(--solid); color: var(--on-solid); }
 #row { display: flex; align-items: flex-end; gap: 4px; padding: 11px 12px; margin: 0; flex: none; }

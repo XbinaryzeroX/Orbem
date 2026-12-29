@@ -109,17 +109,30 @@ fails with a clear message.
   - It can back itself up to the folder's GitHub repository with [GitHub CLI](https://cli.github.com/), a minute or two after a change. It
     checks before every upload that the repository is private, and stops when something looks like a password, key or card number.
 - **PC assistant** (Windows, off until you turn it on in Settings → PC assistant): a small model of its own in a bar that a shortcut
-  (Ctrl+Shift+Space) opens over any app while Orbem is open. Type or talk.
+  (Ctrl+Shift+Space) opens over any app while Orbem is running. Type or talk.
+  - **Always ready:** Orbem can start with Windows and stay as an icon near the clock when you close the window. The assistant runs by
+    itself: the chat model can wait for your first message in a chat, and goes again five minutes after you close the window.
+    Right-click the icon to mute the microphone, pause or quit.
+  - **Game mode:** while a game fills the screen, Orbem unloads its models, closes the microphone and gives the shortcut back. It returns
+    when the game ends, or ten minutes after you leave it. It knows games by their folder, Windows' own list of games and exclusive full
+    screen. For any other, use **Pause for a game** in the icon's menu.
+  - **The web:** it looks up the weather ([Open-Meteo](https://open-meteo.com)), news (Google News) and anything else (DuckDuckGo), without an
+    account. Only your question goes out. The switch is the same as for web search in chats.
+  - **Email** (Settings → Email & calendar): several accounts, with an app password (Gmail, iCloud, Yahoo and others) or through Proton's
+    Bridge. It lists, searches and reads without marking anything as read. It only writes drafts: you see and can change each one, and
+    only your click on **Send** sends it. Passwords are kept in Windows Credential Manager. Outlook and Hotmail don't work yet.
+  - **Calendar:** it reads and changes your schedule in [Dayflow](https://github.com/XbinaryzeroX/Dayflow) 1.3 or later, once you allow it in Dayflow's settings.
+  - After it has read a web page or an email, it asks before every step that changes something, because such texts can try to mislead it.
   - It finds files and apps by name, says what the PC has, what is running and what fills the drive, opens apps, files and Windows
     settings, clicks and types in apps, sets the volume and remembers facts about you. Bigger jobs go to the big model as a new chat.
   - **Call it by name:** give it a name, such as Ultron, and switch on "Hey <name>". The microphone is then always on while Orbem is
-    open. What it hears is turned into words on this PC and dropped unless it starts with the name.
+    running, except in game mode. What it hears is turned into words on this PC and dropped unless it starts with the name.
   - **Speech recognition:** much better with Parakeet: put `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` (669 MB, from
     [ggml-org](https://huggingface.co/ggml-org/parakeet-GGUF), MIT) in `tools/whisper.cpp/models`. Without it, the small Whisper model is used.
     Choose and try your microphone in Settings → PC assistant.
   - **Voice:** Normal, or Machine: deep and metallic, with a character to match. It is an effect on a Piper voice, not a copy of anyone.
   - The list of file names is kept in memory only. It reads what is inside files only in folders you add, and never files that look
-    like passwords or keys. Everything runs on this PC.
+    like passwords or keys. The model runs on this PC, and what it reads in your files, emails and calendar stays here.
   - It always asks before deleting, sending, buying, installing or running a program, and a "no" ends it. Esc stops it.
   - The model: any small GGUF with tool calling in `.cache/gguf/assistant` in the project folder, with its `mmproj` file beside it for
     pictures. Tested with [Holo 3.1 4B](https://huggingface.co/Hcompany/Holo-3.1-4B) (Apache 2.0,

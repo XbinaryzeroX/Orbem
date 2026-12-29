@@ -4,6 +4,13 @@
 <main id="bar">
   <section id="talk" aria-live="polite" hidden></section>
   <section id="ask" hidden><p id="ask-text"></p><div><button id="no" class="quiet">No</button><button id="yes" class="solid">Allow</button></div></section>
+  <section id="mail" hidden>
+    <label id="mail-from-row"><span>From</span><select id="mail-from"></select></label>
+    <label><span>To</span><input id="mail-to" placeholder="name@example.com" autocomplete="off" spellcheck="false"></label>
+    <label><span>Subject</span><input id="mail-subject" autocomplete="off"></label>
+    <textarea id="mail-body" aria-label="Text" rows="6"></textarea>
+    <div><p id="mail-say" role="status"></p><button id="mail-no" class="quiet">Close</button><button id="mail-draft" class="quiet">Save draft</button><button id="mail-send" class="solid">Send</button></div>
+  </section>
   <form id="row">
     <button type="button" id="new" class="ic" title="New conversation (Ctrl+N)" aria-label="New conversation"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <textarea id="text" rows="1" placeholder="Ask about this PC, or tell me what to do" aria-label="Message"></textarea>

@@ -64,3 +64,12 @@ pub fn test_path(p: &str) -> String {
 pub fn open_folder() -> Command {
     Command::new(if cfg!(windows) { "explorer.exe" } else { "xdg-open" })
 }
+
+/// Opens one of Orbem's own help links in the user's browser.
+pub fn open_link(url: &str) -> Result<(), String> {
+    let mut c = Command::new(if cfg!(windows) { "rundll32.exe" } else { "xdg-open" });
+    if cfg!(windows) {
+        c.arg("url.dll,FileProtocolHandler");
+    }
+    c.arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}

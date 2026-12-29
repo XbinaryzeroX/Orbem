@@ -59,6 +59,7 @@ const ICONS = {
   mic: '<path d="M11.88 3.5L12.12 3.5C14.06 3.5 15 4.44 15 6.38L15 11.62C15 13.56 14.06 14.5 12.12 14.5L11.88 14.5C9.94 14.5 9 13.56 9 11.62L9 6.38C9 4.44 9.94 3.5 11.88 3.5Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>',
   wave: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
   shield: '<path d="M12 3.5 5 6.5v5c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9v-5z"/>',
+  mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4.5 7.5 7.5 5.5 7.5-5.5"/>',
   bolt: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>',
   image: '<path d="M6.75 5L17.25 5C19.44 5 20.5 6.06 20.5 8.25L20.5 15.75C20.5 17.94 19.44 19 17.25 19L6.75 19C4.56 19 3.5 17.94 3.5 15.75L3.5 8.25C3.5 6.06 4.56 5 6.75 5Z"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-5-5-9 8"/>',
   brain: '<path d="M12 5a3 3 0 0 0-5.6-1.5A3 3 0 0 0 4 8a3 3 0 0 0 0 5 3 3 0 0 0 2.5 4.5A3 3 0 0 0 12 19zM12 5a3 3 0 0 1 5.6-1.5A3 3 0 0 1 20 8a3 3 0 0 1 0 5 3 3 0 0 1-2.5 4.5A3 3 0 0 1 12 19z"/>',
@@ -844,12 +845,53 @@ async function setAssistant(on) {
     "• Press Esc at any time, in any app, to stop it.\n\n" +
     "It's a small model and makes mistakes, and text on a web page can try to mislead it. Keep an eye on it. The big model loads again to make room." }) === null) return;
   await saveSettings({ assistant: on }).catch(() => {});
+  if (on && !state.settings.background_asked) await offerBackground();
+}
+/// Asked once: whether the assistant should always be there.
+async function offerBackground() {
+  if (onLinux || !state.settings.assistant || state.settings.background_asked) return;
+  const name = state.settings.assistant_name || "Orbem";
+  const yes = await formDialog({ title: `Keep ${name} ready all the time?`, ok: "Yes, always ready", text:
+    "• Orbem starts with Windows, without opening its window.\n" +
+    "• Closing the window leaves it running as an icon near the clock. Right-click that to mute it, pause it or quit.\n" +
+    `• ${name} runs by itself. The big chat model loads only when you write in a chat.\n` +
+    "• While a game fills the screen, Orbem gives the graphics memory back and stays quiet.\n" +
+    (state.settings.assistant_wake ? `\nThe microphone then listens for “Hey ${name}” all day. What it hears is checked on this PC and thrown away.\n` : "") +
+    "\nYou can change each of these in Settings → PC assistant." }) !== null;
+  await saveSettings({ background_asked: true, ...(yes ? { keep_running: true, autostart: true, lazy_model: true, game_mode: true } : {}) }).catch(() => {});
+  if (state.view === "settings") renderSettingsSection();
+}
+// ---- its email accounts
+const MAIL = { "gmail.com": "gmail", "googlemail.com": "gmail", "proton.me": "proton", "protonmail.com": "proton", "protonmail.ch": "proton", "pm.me": "proton", "icloud.com": "app", "me.com": "app", "mac.com": "app",
+  "yahoo.com": "app", "ymail.com": "app", "rocketmail.com": "app", "aol.com": "app", "gmx.com": "app", "gmx.net": "app", "fastmail.com": "app", "outlook.com": "outlook", "hotmail.com": "outlook", "live.com": "outlook", "msn.com": "outlook" };
+const mailHelp = {
+  gmail: `Google needs an app password, not your normal one. Turn on 2-Step Verification in your Google account, then <button class="link" data-help="gmail">create an app password</button> and paste its 16 letters here.`,
+  proton: `Proton Mail is encrypted, so it needs Proton's own <button class="link" data-help="proton">Bridge app</button> on this PC, which comes with their paid plans. Add your account in Bridge, then paste the password that Bridge shows for it.`,
+  app: "Create an app password in your account's security settings and paste it here.",
+  outlook: "Microsoft doesn't let apps like this one in with a password any more, so Outlook and Hotmail can't be added yet.",
+  "": "Your provider's help page lists its servers for IMAP and SMTP.",
+};
+function mailKind() { const a = $("#ml-address")?.value.trim().toLowerCase() || ""; return a.includes("@") && a.split("@")[1].includes(".") ? MAIL[a.split("@")[1]] ?? "" : null; }
+function renderMailHelp() {
+  const k = mailKind(), h = $("#ml-help"); if (!h) return;
+  h.hidden = k === null; h.innerHTML = k === null ? "" : mailHelp[k];
+  $("#ml-servers").hidden = k !== ""; $("#ml-password").hidden = $("#ml-add").hidden = k === "outlook";
+}
+async function addMail(btn) {
+  const address = $("#ml-address").value.trim(), password = $("#ml-password").value, k = mailKind(), say = $("#ml-say");
+  const v = (id) => $("#" + id).value.trim();
+  btn.disabled = true; say.className = "muted"; say.textContent = "Signing in…";
+  try {
+    await invoke("mail_add", { address, password, servers: k === "" ? { address, imap_host: v("ml-imap"), imap_port: Number(v("ml-imap-port")) || 0, smtp_host: v("ml-smtp"), smtp_port: Number(v("ml-smtp-port")) || 0 } : null });
+    state.settings = await invoke("get_settings");
+    showNote(`${address} is connected.`); await renderSettingsSection();
+  } catch (e) { say.className = "bad"; say.textContent = errText(e); btn.disabled = false; }
 }
 async function renderAssistantState(p) {
   const el = $("#as-state"); if (!el) return;
   const a = p || await invoke("assistant_status").catch(() => null); if (!a) return;
-  const what = { off: "Off", loading: "Loading…", ready: `Ready ${a.note}${a.model ? `, ${a.model}` : ""}`, error: a.note }[a.state] || "";
-  el.innerHTML = `${esc(what)}${a.keys_note && a.on ? `<br>${esc(a.keys_note)}` : ""}${a.wake && a.wake_note && a.state === "ready" ? `<br>${esc(a.wake_note)}` : ""}${a.state === "ready" ? ` <button class="ghost sm" id="as-try">Open it</button>` : ""}`;
+  const what = { off: "Off", loading: "Loading…", ready: `Ready ${a.note}${a.model ? `, ${a.model}` : ""}`, error: a.note, paused: a.note }[a.state] || "";
+  el.innerHTML = `${esc(what)}${a.keys_note && a.on ? `<br>${esc(a.keys_note)}` : ""}${a.wake && a.wake_note && a.state === "ready" ? `<br>${esc(a.wake_note)}` : ""}${a.state === "ready" ? ` <button class="ghost sm" id="as-try">Open it</button>` : a.state === "paused" ? ` <button class="ghost sm" id="as-resume">Go on</button>` : ""}`;
 }
 async function setWake(on) {
   if (on) {
@@ -1659,6 +1701,7 @@ function startEdit(el) {
   const save = async () => {
     const content = ta.value.trim();
     if (!content) return;
+    if (!(await modelReady())) return;
     try {
       const genId = await invoke("edit_message", { messageId: m.id, content });
       const idx = state.msgs.findIndex((x) => x.id === m.id);
@@ -2035,7 +2078,7 @@ async function send(q) {
     clearBox();
     const back = () => { if (!q) ui.input.value = text; return false; };
     if (cmd[1] === "autocompact") { await setAutoCompact(cmd[2]); return true; }
-    if (state.status.state !== "ready") { showNote(statusSentence(), true); return back(); }
+    if (!(await modelReady())) return back();
     return (await compactNow(cmd[2], false)) ? true : back();
   }
   if (/^\/image\b/i.test(text.trim())) {
@@ -2046,7 +2089,12 @@ async function send(q) {
   }
   const research = /^\/research(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (research && !(research[1] || "").trim()) { showNote("Type your question after /research, for example: /research best budget 4K monitors in 2026", true); return false; }
-  if (state.status.state !== "ready") { showNote(statusSentence(), true); return false; }
+  if (state.status.state !== "ready") {
+    // it loads with the first message; what was typed stays in the box until then
+    if (!(await modelReady())) return false;
+    if (!q) { text = ui.input.value; if (!text.trim() && !from.attachments.length && !from.items.length) return false; }
+    if (state.stream || state.compacting) return false;
+  }
   if (state.current && state.settings.auto_compact !== false && state.settings.model_choice === "gguf"
       && contextUsed() >= compactPercent() / 100 * ctxNow()) {
     const chat = state.current;
@@ -2317,7 +2365,7 @@ async function stop() {
 }
 
 async function regenerate() {
-  if (state.stream || !state.current) return;
+  if (state.stream || !state.current || !(await modelReady())) return;
   try {
     const convId = state.current;
     const genId = await invoke("regenerate", { conversationId: convId });
@@ -2447,6 +2495,25 @@ $("#project-page").addEventListener("click", async (e) => {
 });
 
 // ---------------------------------------------------------------- model status
+/// The chat model, loaded if it isn't yet. False: it isn't there, or the user went somewhere else meanwhile.
+async function modelReady() {
+  const s = () => state.status.state;
+  if (s() === "ready") return true;
+  if (modelReady.waiting) { showNote("The chat model is still loading. Your message goes out as soon as it's ready."); return false; }
+  if (s() === "generating" || s() === "error") { showNote(statusSentence(), true); return false; }
+  const place = `${state.view}|${state.current}|${state.page}`;
+  modelReady.waiting = true;
+  try {
+    if (s() === "stopped") {
+      state.status = { ...state.status, state: "starting" }; renderStatus();
+      await invoke("reload_model");
+    }
+    while (["starting", "loading"].includes(s())) await new Promise((r) => setTimeout(r, 150));
+  } catch (e) { showNote(errText(e), true); return false; }
+  finally { modelReady.waiting = false; }
+  if (s() !== "ready") { showNote(statusSentence(), true); return false; }
+  return place === `${state.view}|${state.current}|${state.page}`;
+}
 function statusSentence() {
   const s = state.status;
   return ({ ready: "Model ready", generating: "Generating…", loading: "Loading the model onto the GPU…", starting: "Starting the inference process…", error: s.error || "Model error" })[s.state] || "Model stopped";
@@ -2469,7 +2536,7 @@ function renderStatus() {
   ui.pill.dataset.state = s.state;
   const dev = s.device ? s.device.replace(/^cuda:0 \((?:NVIDIA )?(?:GeForce )?(.*)\)$/, "GPU: $1") : "";
   ui.pillText.textContent = s.state === "ready" || s.state === "generating" ? dev || "Ready"
-    : s.state === "error" ? `Error: ${s.error || ""}` : s.state === "loading" ? "Loading model…" : s.state === "starting" ? "Starting…" : "Stopped";
+    : s.state === "error" ? `Error: ${s.error || ""}` : s.state === "loading" ? "Loading model…" : s.state === "starting" ? "Starting…" : state.settings.lazy_model ? "Loads with your first message" : "Stopped";
   renderModelBtn();
   if (!ui.panel.hidden) renderStatusPanel();
   if (state.view === "settings" && state.settingsSection === "model") renderModelStatusTable();
@@ -2503,7 +2570,7 @@ ui.pill.addEventListener("click", () => toggleStatusPanel());
 const SECTIONS = [
   { grp: "Account" }, { id: "profile", label: "Profile", icon: "user" }, { id: "personalization", label: "Personalization", icon: "sliders" }, { id: "memory", label: "Memory", icon: "brain" }, { id: "brain", label: "Second brain", icon: "database" },
   { grp: "App" }, { id: "general", label: "General", icon: "gear" }, { id: "appearance", label: "Appearance", icon: "palette" },
-  { id: "assistant", label: "PC assistant", icon: "bolt" }, { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
+  { id: "assistant", label: "PC assistant", icon: "bolt" }, { id: "mail", label: "Email & calendar", icon: "mail" }, { id: "permissions", label: "Permissions & checks", icon: "shield" }, { id: "notifications", label: "Notifications", icon: "info" }, { id: "voice", label: "Voice", icon: "speaker" }, { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
   { grp: "Model" }, { id: "model", label: "Model & effort", icon: "cpu" }, { id: "hardware", label: "GPU, CPU & RAM", icon: "chart" }, { id: "models", label: "Get models", icon: "plus" },
   { grp: "Data & Privacy" }, { id: "import", label: "Import", icon: "export" }, { id: "archived", label: "Archived chats", icon: "archive" },
   { id: "storage", label: "Device storage", icon: "folder" }, { id: "data", label: "Data controls", icon: "database" }, { id: "usage", label: "Usage", icon: "chart" },
@@ -2623,19 +2690,44 @@ async function renderSettingsSection() {
       (onLinux ? srow("Only on Windows for now", "The Ubuntu version doesn't have it yet.", "") :
       srow("PC assistant", "Takes about 3 GB of your graphics card while it's on. A big model that doesn't fit on the card anyway gets slower.", `<button class="switch${s.assistant ? " on" : ""}" id="as-on" role="switch" aria-checked="${!!s.assistant}" aria-label="PC assistant"></button>`) +
       srow("Status", "", `<span id="as-state" class="muted"></span>`) +
-      srow("Shortcut", "Opens and closes the bar from any app, while Orbem is open", `<select class="input" data-field="assistant_keys" aria-label="Shortcut">${["Ctrl+Shift+Space", "Alt+Space", "Ctrl+Alt+Space", "Ctrl+Alt+O", "Win+Shift+O"].map((k) => `<option${k === s.assistant_keys ? " selected" : ""}>${k}</option>`).join("")}</select>`) +
+      "<h3>Always ready</h3>" +
+      srow("Keep running when I close the window", "Orbem stays as an icon near the clock. Right-click it to mute, pause or quit.", sw("keep_running", !!s.keep_running)) +
+      srow("Start with Windows", "Without opening the window", sw("autostart", !!s.autostart)) +
+      srow("Load the chat model only when I need it", `${esc(s.assistant_name || "Orbem")} runs without it. It loads with your first message in a chat, and goes again five minutes after you close the window.`, sw("lazy_model", !!s.lazy_model)) +
+      srow("Game mode", "While a game fills the screen, Orbem gives the graphics memory back, turns the microphone and the shortcut off, and comes back afterwards. If it misses a game, use “Pause for a game” in the icon's menu.", sw("game_mode", !!s.game_mode)) +
+      "<h3>Calling it</h3>" +
+      srow("Shortcut", "Opens and closes the bar from any app, while Orbem is running", `<select class="input" data-field="assistant_keys" aria-label="Shortcut">${["Ctrl+Shift+Space", "Alt+Space", "Ctrl+Alt+Space", "Ctrl+Alt+O", "Win+Shift+O"].map((k) => `<option${k === s.assistant_keys ? " selected" : ""}>${k}</option>`).join("")}</select>`) +
       srow("Name", "What you call it, for example Ultron", `<input class="input" data-field="assistant_name" maxlength="20" aria-label="Name" value="${esc(s.assistant_name || "Orbem")}">`) +
-      srow(`Say “Hey ${esc(s.assistant_name || "Orbem")}”`, "Calls it without the keyboard while Orbem is open. The microphone is then always on. What it hears is checked on this PC and thrown away.", `<button class="switch${s.assistant_wake ? " on" : ""}" id="as-wake" role="switch" aria-checked="${!!s.assistant_wake}" aria-label="Call it by name"></button>`) +
+      srow(`Say “Hey ${esc(s.assistant_name || "Orbem")}”`, "Calls it without the keyboard while Orbem is running. The microphone is then always on. What it hears is checked on this PC and thrown away.", `<button class="switch${s.assistant_wake ? " on" : ""}" id="as-wake" role="switch" aria-checked="${!!s.assistant_wake}" aria-label="Call it by name"></button>`) +
       srow("Microphone", "Also used when you talk to the companions. A desk microphone understands you much better than a Bluetooth headset.", `<select class="input" id="as-mic" aria-label="Microphone"><option value="">Windows' choice</option>${s.microphone ? `<option value="${esc(s.microphone)}" selected>${esc(s.microphone_name || "Chosen microphone")}</option>` : ""}</select>`) +
       srow("Try the microphone", `<span id="as-heard">Say a sentence after you click. You see what was understood.</span>`, `<button class="ghost" id="as-listen">${icon("mic")} Try it</button>`) +
       srow("Voice", "Machine is deep and metallic, and answers in character.", `${seg("assistant_voice", s.assistant_voice || "normal", [["normal", "Normal"], ["machine", "Machine"]])}<button class="ghost" id="as-hear">${icon("speaker")} Hear it</button>`) +
       srow("Read answers aloud", "It always answers aloud when you talk to it.", sw("assistant_speak", !!s.assistant_speak)) +
       srow("Run it on the processor", "Leaves the graphics card to the big model. Answers take a few seconds longer, and using apps for you gets slow.", sw("assistant_on_cpu", !!s.assistant_on_cpu)) +
       "<h3>What it may see</h3>" +
+      srow("The web", "For the weather, news, scores and facts. Your question goes to DuckDuckGo, Google News or Open-Meteo. Same switch as web search in chats.", sw("web_search", s.web_search !== false)) +
+      srow("Where you are", "Your town, for the weather. Only sent to the weather service.", `<input class="input" data-field="assistant_place" maxlength="80" aria-label="Your town" placeholder="Austin, Texas" value="${esc(s.assistant_place || "")}">`) +
+      srow("Email & calendar", "Your email accounts and Dayflow", `<button class="ghost" id="as-mail">Set up</button>`) +
       srow("Everywhere", "Names, sizes and dates of your files, your apps, and facts like free space and what is running. The list stays in memory and never leaves this PC.", "") +
       (s.assistant_folders || []).map((f, i) => srow(`<span style="overflow-wrap:anywhere">${esc(f)}</span>`, "It may also read the files in here, but none that look like passwords or keys.", `<button class="ghost" data-as-rm="${i}">Remove</button>`)).join("") +
       srow("Let it read a folder", "For questions about what is inside your files", `<button class="ghost" id="as-add">${icon("folder")} Add folder…</button>`) +
       `<p class="muted">It always asks before it deletes, sends, buys or installs something, can't use password fields or security windows, and stops when you press Esc.</p>`);
+  } else if (sec === "mail") {
+    const name = esc(s.assistant_name || "Orbem"), day = await invoke("dayflow_state").catch(() => "none"), list = s.mail_accounts || [];
+    html = head("Email & calendar", `What ${name}, your PC assistant, can look up and prepare for you. It works without the chat model and without this window.`) +
+      (onLinux ? srow("Only on Windows for now", "The Ubuntu version doesn't have the PC assistant yet.", "") :
+      (s.assistant ? "" : srow("The PC assistant is off", "Turn it on first, in Settings → PC assistant.", "")) +
+      "<h3>Email accounts</h3>" +
+      list.map((a) => srow(`<span style="overflow-wrap:anywhere">${esc(a.address)}</span>`, "Connected", `<button class="ghost" data-mail-rm="${esc(a.address)}">Remove</button>`)).join("") +
+      srow(list.length ? "Add another account" : "Add an account", `${name} can list, search and read your email, and write drafts. It never marks anything as read, and an email only goes out when you press Send yourself. Your password is kept in Windows' own password store.`,
+        `<div class="mcp-form mail-form"><input class="input" id="ml-address" type="email" placeholder="you@gmail.com" autocomplete="off" spellcheck="false" aria-label="Email address">
+         <p class="muted" id="ml-help" hidden></p>
+         <div id="ml-servers" class="ml-servers" hidden><input class="input" id="ml-imap" placeholder="Incoming (IMAP) server" aria-label="Incoming server"><input class="input" id="ml-imap-port" placeholder="Port" value="993" inputmode="numeric" aria-label="Incoming port">
+         <input class="input" id="ml-smtp" placeholder="Outgoing (SMTP) server" aria-label="Outgoing server"><input class="input" id="ml-smtp-port" placeholder="Port" value="465" inputmode="numeric" aria-label="Outgoing port"></div>
+         <input class="input" id="ml-password" type="password" placeholder="App password" autocomplete="new-password" aria-label="App password"><button class="ghost" id="ml-add">Connect</button><p id="ml-say" role="status"></p></div>`, true) +
+      "<h3>Calendar</h3>" +
+      srow("Dayflow", { none: "Dayflow isn't installed on this PC.", off: `Not connected yet. Open Dayflow, go to its Settings and turn on “Let Orbem use this schedule”.`,
+        on: `Connected. ${name} sees your tasks and events, and can add, move, finish and remove them. It asks before it removes something.` }[day], `<span class="muted">${{ none: "", off: "Off", on: "On" }[day]}</span>`));
   } else if (sec === "permissions") {
     state.settings = await invoke("get_settings").catch(() => state.settings);   // rules can change during a reply
     const now = state.settings, rules = Object.entries(now.allow_rules || {}), checks = Object.entries(now.check_commands || {});
@@ -2777,6 +2869,7 @@ async function renderSettingsSection() {
   hydrateIcons(body);
   if (sec === "model") renderModelStatusTable();
   if (sec === "assistant") { renderAssistantState(); listMics(); }
+  if (sec === "mail") $("#ml-address")?.addEventListener("input", renderMailHelp);
   if (sec === "hardware") { renderHardwareUse(); refreshHardware(); }
   if (sec === "models") {
     $("#get-form").onsubmit = (e) => { e.preventDefault(); findModels(); };
@@ -3065,6 +3158,13 @@ settingsBody.addEventListener("click", async (e) => {
     catch (err) { showNote(errText(err), true); }
     return renderSettingsSection();
   }
+  if (t.dataset.help) return invoke("open_help", { page: t.dataset.help }).catch((e) => showNote(errText(e), true));
+  if (t.dataset.mailRm) {
+    if (!(await confirmDialog("Remove this account?", `Orbem forgets the password for ${t.dataset.mailRm}. Your emails stay where they are.`, "Remove"))) return;
+    await act(invoke("mail_remove", { address: t.dataset.mailRm }));
+    state.settings = await invoke("get_settings");
+    return renderSettingsSection();
+  }
   if (t.dataset.asRm) {
     await saveSettings({ assistant_folders: (state.settings.assistant_folders || []).filter((_, i) => i !== Number(t.dataset.asRm)) }).catch(() => {});
     return renderSettingsSection();
@@ -3115,6 +3215,9 @@ settingsBody.addEventListener("click", async (e) => {
     case "br-now": t.disabled = true; showNote(await invoke("brain_backup_now").catch(errText)); return renderSettingsSection();
     case "as-on": await setAssistant(!state.settings.assistant); return renderSettingsSection();
     case "as-try": return invoke("assistant_toggle");
+    case "as-resume": return invoke("assistant_resume");
+    case "as-mail": return openSettings("mail");
+    case "ml-add": return addMail(t);
     case "as-hear": return hearAssistant();
     case "as-listen": return tryMic(t);
     case "as-wake": await setWake(!state.settings.assistant_wake); return renderSettingsSection();
@@ -3485,7 +3588,7 @@ $("#review-page").addEventListener("click", async (e) => {
   if (t.id === "rv-refresh") refreshReview();
   if (t.dataset.v) { review.scope = t.dataset.v; refreshReview(); }
   if (t.id === "rv-go") {
-    if (state.status.state !== "ready") return showNote(statusSentence(), true);
+    if (!(await modelReady())) return;
     t.disabled = true; t.textContent = "Preparing the diff…";
     try {
       const diff = await invoke("git_diff", { folder: review.folder, scope: review.scope });
@@ -4217,6 +4320,8 @@ async function init() {
   await listen("model-status", (e) => { state.status = e.payload; renderStatus(); });
   await listen("assistant-state", (e) => renderAssistantState(e.payload));
   await listen("assistant-handover", (e) => takeOver(e.payload));
+  // changed from the icon near the clock
+  await listen("settings-changed", async () => { state.settings = await invoke("get_settings"); if (state.view === "settings" && ["assistant", "mail"].includes(state.settingsSection)) renderSettingsSection(); });
   const onPiece = (kind) => (e) => {
     const s = state.stream;
     if (!s || s.genId !== e.payload.gen_id) return;
@@ -4375,6 +4480,7 @@ async function init() {
   if (lastConv) await openConversation(lastConv.id);
   else newChat(null);
   speechSynthesis.getVoices(); // starts loading the voice list
+  offerBackground();
 }
 
 init().catch((err) => document.body.insertAdjacentHTML("afterbegin", `<pre class="error">UI failed to start: ${esc(errText(err))}</pre>`));

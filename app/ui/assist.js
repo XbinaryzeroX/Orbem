@@ -10,8 +10,8 @@ let sized = 0;
 function fit() {
   text.style.height = "38px";
   text.style.height = Math.min(120, text.scrollHeight) + "px";
-  const h = Math.ceil((talk.hidden ? 0 : talk.scrollHeight) + ($("#ask").hidden ? 0 : $("#ask").offsetHeight + 8) + $("#row").offsetHeight + 10);
-  const want = Math.min(h, 460);
+  const h = Math.ceil((talk.hidden ? 0 : talk.scrollHeight) + ($("#ask").hidden ? 0 : $("#ask").offsetHeight + 8) + ($("#mail").hidden ? 0 : $("#mail").offsetHeight + 8) + $("#row").offsetHeight + 10);
+  const want = Math.min(h, $("#mail").hidden ? 460 : 560);
   if (Math.abs(want - sized) > 1) { sized = want; invoke("assistant_size", { height: want }); }
   talk.scrollTop = talk.scrollHeight;
 }
@@ -75,7 +75,9 @@ listen("assist", ({ payload: p }) => {
     el.className = "step " + p.status; el.lastChild.textContent = p.label;
     if (p.status !== "running" && asking === p.id) closeAsk();
   } else if (p.ev === "ask") {
-    asking = p.id; $("#ask-text").textContent = p.text; $("#ask").hidden = false; $("#no").focus();
+    asking = p.id;
+    if (p.mail) showMail(p.mail);
+    else { $("#ask-text").textContent = p.text; $("#ask").hidden = false; $("#no").focus(); }
   } else if (p.ev === "done") {
     closeAsk(); setBusy(false);
     talk.querySelectorAll(".step.running").forEach((e) => (e.className = "step denied"));
@@ -87,7 +89,27 @@ listen("assist", ({ payload: p }) => {
   }
   fit();
 });
-function closeAsk() { asking = null; $("#ask").hidden = true; }
+function closeAsk() { asking = null; $("#ask").hidden = true; $("#mail").hidden = true; }
+// ---- a draft: the user can change everything, and only this Send button sends it
+function showMail(m) {
+  const from = $("#mail-from"), all = st.accounts?.length ? st.accounts : [m.from];
+  from.replaceChildren(...all.map((a) => { const o = document.createElement("option"); o.textContent = o.value = a; o.selected = a === m.from; return o; }));
+  $("#mail-from-row").hidden = all.length < 2;
+  $("#mail-to").value = m.to; $("#mail-subject").value = m.subject; $("#mail-body").value = m.body; $("#mail-say").textContent = "";
+  $("#mail").hidden = false;
+  (m.to ? $("#mail-body") : $("#mail-to")).focus();
+}
+function mailDone(action) {
+  const id = asking; if (!id) return;
+  const mail = { from: $("#mail-from").value, to: $("#mail-to").value.trim(), subject: $("#mail-subject").value.trim(), body: $("#mail-body").value };
+  if (action && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((mail.to.split(/[,;]/)[0].match(/<([^>]+)>/)?.[1] || mail.to.split(/[,;]/)[0]).trim())) { $("#mail-say").textContent = "Fill in who it goes to."; return $("#mail-to").focus(); }
+  if (action && !mail.body.trim()) { $("#mail-say").textContent = "The email is empty."; return $("#mail-body").focus(); }
+  closeAsk(); fit();
+  invoke("agent_decide", action ? { callId: id, allow: true, text: JSON.stringify({ action, mail }) } : { callId: id, allow: false });
+}
+$("#mail-no").onclick = () => mailDone(null);
+$("#mail-draft").onclick = () => mailDone("draft");
+$("#mail-send").onclick = () => mailDone("send");
 function decide(allow) { const id = asking; if (!id) return; closeAsk(); fit(); invoke("agent_decide", { callId: id, allow }); }
 $("#yes").onclick = () => decide(true);
 $("#no").onclick = () => decide(false);
@@ -97,7 +119,7 @@ listen("assistant-state", ({ payload }) => { apply(payload); keepListening(); })
 function apply(s) {
   st = s;
   document.documentElement.dataset.theme = s.theme === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : s.theme;
-  text.placeholder = s.state === "loading" ? "Getting ready…" : s.state === "error" ? s.note : "Ask about this PC, or tell me what to do";
+  text.placeholder = s.state === "loading" ? "Getting ready…" : s.state === "error" || s.state === "paused" ? s.note : "Ask about this PC, or tell me what to do";
 }
 
 $("#row").onsubmit = (e) => { e.preventDefault(); busy ? invoke("assistant_stop") : send(); };
@@ -108,6 +130,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (rec) return stopMic(false);
     if (playing()) return hush();
+    if (asking && !$("#mail").hidden) return mailDone(null);
     if (busy) return invoke("assistant_stop");
     return invoke("assistant_hide");
   }

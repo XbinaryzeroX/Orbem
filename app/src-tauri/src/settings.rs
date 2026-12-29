@@ -183,6 +183,19 @@ pub struct Settings {
     pub microphone_name: String,
     /// read its answers aloud
     pub assistant_speak: bool,
+    /// where the user is, for the weather and "near me"
+    pub assistant_place: String,
+    /// its email accounts; their passwords are in Windows' own password store (mail.rs)
+    pub mail_accounts: Vec<crate::mail::Account>,
+    /// load the chat model with the first message instead of at the start
+    pub lazy_model: bool,
+    /// closing the window leaves Orbem running near the clock (background.rs)
+    pub keep_running: bool,
+    pub autostart: bool,
+    /// give the graphics card back while a game fills the screen
+    pub game_mode: bool,
+    /// the offer to do all that was answered
+    pub background_asked: bool,
 }
 
 impl Default for Settings {
@@ -255,6 +268,13 @@ impl Default for Settings {
             microphone: String::new(),
             microphone_name: String::new(),
             assistant_speak: false,
+            assistant_place: String::new(),
+            mail_accounts: vec![],
+            lazy_model: false,
+            keep_running: false,
+            autostart: false,
+            game_mode: false,
+            background_asked: false,
             effort: "medium".into(),
             enabled_plugins: vec![],
             plugin_dirs: vec![],
@@ -465,6 +485,9 @@ impl Settings {
         }
         if !["normal", "machine"].contains(&self.assistant_voice.as_str()) {
             return Err("the assistant's voice must be normal or machine".into());
+        }
+        if self.assistant_place.chars().count() > 80 || self.assistant_place.chars().any(char::is_control) {
+            return Err("the place must be a short name, like a town".into());
         }
         if !["default", "concise", "detailed"].contains(&self.response_style.as_str()) {
             return Err("response style must be default, concise or detailed".into());

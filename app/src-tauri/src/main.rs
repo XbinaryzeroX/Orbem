@@ -3,9 +3,11 @@
 
 mod agent;
 mod assistant;
+mod background;
 mod brain;
 mod browser;
 mod compact;
+mod dayflow;
 mod db;
 mod engine;
 mod fetch;
@@ -13,13 +15,16 @@ mod git;
 mod hardware;
 mod inference;
 mod llama;
+mod mail;
 mod markdown;
 mod models;
 mod mypc;
 mod plugins;
 mod repeat;
 mod settings;
+mod weather;
 mod web;
+mod when;
 mod docs;
 mod mcp;
 #[cfg(windows)]
@@ -1410,6 +1415,7 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, mut settings: Setti
     {
         // the page's copy can be older than a rule the user just allowed during a reply
         let now = state.settings.lock().unwrap();
+        settings.mail_accounts = now.mail_accounts.clone();
         settings.allow_rules = now.allow_rules.clone();
         settings.check_commands = now.check_commands.clone();
     }
@@ -1424,6 +1430,7 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, mut settings: Setti
     if reload && (state.engine.active_conversation().is_some() || state.compact_cancel.lock().unwrap().is_some()) {
         return Err("wait for this reply to finish or press Stop before reloading the model".into());
     }
+    background::changed(&app, &old, &settings)?; // first: Windows may refuse to start Orbem by itself
     settings.save(&state.settings_path)?;
     *state.settings.lock().unwrap() = settings.clone();
     if reload {
@@ -1474,6 +1481,9 @@ fn restart_app(app: AppHandle, state: State<'_, AppState>) -> R<()> {
         return Err("wait for this reply to finish or press Stop before restarting".into());
     }
     // the new copy waits for this one to end when it sees no open window
+    #[cfg(windows)]
+    single_instance::release();
+    std::env::set_var(background::SHOW, "1");
     if let Some(w) = app.get_window("main") {
         let _ = w.hide();
     }
@@ -1506,6 +1516,50 @@ fn download_progress() -> Option<fetch::Progress> {
 #[tauri::command]
 fn stop_download() {
     fetch::stop()
+}
+
+// ---------- the PC assistant's email and calendar ----------
+
+/// Signs in to try the account, then keeps it. The password goes to Windows' own password store.
+#[tauri::command]
+async fn mail_add(app: AppHandle, address: String, password: String, servers: Option<mail::Account>) -> R<()> {
+    let address = address.trim().to_string();
+    let account = match servers {
+        Some(s) => mail::Account { address, ..s },
+        None => mail::Account::known(&address).ok_or("fill in the mail servers for this address")?,
+    };
+    if app.state::<AppState>().settings.lock().unwrap().mail_accounts.len() >= 8 {
+        return Err("eight accounts are the most Orbem can look after".into());
+    }
+    let a = account.clone();
+    tauri::async_runtime::spawn_blocking(move || mail::connect(&a, &password)).await.map_err(|e| e.to_string())??;
+    let st = app.state::<AppState>();
+    let mut s = st.settings.lock().unwrap();
+    s.mail_accounts.retain(|a| !a.address.eq_ignore_ascii_case(&account.address));
+    s.mail_accounts.push(account);
+    s.save(&st.settings_path)
+}
+#[tauri::command]
+fn mail_remove(state: State<'_, AppState>, address: String) -> R<()> {
+    let mut s = state.settings.lock().unwrap();
+    s.mail_accounts.retain(|a| a.address != address);
+    mail::forget(&address);
+    s.save(&state.settings_path)
+}
+/// none | off | on: whether Dayflow is here and lets the assistant in.
+#[tauri::command]
+fn dayflow_state() -> &'static str {
+    if !dayflow::installed() { "none" } else if dayflow::allowed() { "on" } else { "off" }
+}
+/// The two help pages that Settings links to, in the user's own browser.
+#[tauri::command]
+fn open_help(page: String) -> R<()> {
+    let url = match page.as_str() {
+        "gmail" => "https://myaccount.google.com/apppasswords",
+        "proton" => "https://proton.me/mail/bridge",
+        _ => return Err("no such page".into()),
+    };
+    platform::open_link(url)
 }
 
 /// Gives the model's GPU memory and RAM back until it is loaded again.
@@ -2033,7 +2087,8 @@ fn open_folder(state: State<'_, AppState>, path: String) -> R<()> {
     let _ = std::fs::create_dir_all(&ws);
     let ws = ws.canonicalize().map_err(|e| e.to_string())?;
     let p = PathBuf::from(path.trim()).canonicalize().map_err(|_| format!("folder not found: {path}"))?;
-    if !p.starts_with(&ws) || !p.is_dir() {
+    let notes = brain::place(&state.settings.lock().unwrap().brain_dir).canonicalize().ok();
+    if !(p.starts_with(&ws) || notes.as_ref() == Some(&p)) || !p.is_dir() {
         return Err("can only open folders in the projects folder".into());
     }
     platform::open_folder().arg(path.trim()).spawn().map_err(|e| e.to_string())?;
@@ -2083,6 +2138,9 @@ mod single_instance {
         fn CreateMutexW(attrs: *const c_void, initial_owner: i32, name: *const u16) -> Handle;
         fn GetLastError() -> u32;
         fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+        fn CreateEventW(attrs: *const c_void, manual: i32, set: i32, name: *const u16) -> Handle;
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
+        fn SetEvent(h: Handle) -> i32;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -2100,6 +2158,32 @@ mod single_instance {
         fn ShowWindow(h: Handle, cmd: i32) -> i32;
         fn IsIconic(h: Handle) -> i32;
         fn SetForegroundWindow(h: Handle) -> i32;
+        fn AllowSetForegroundWindow(pid: u32) -> i32;
+    }
+    /// While Orbem runs, also without a window, another start asks it through this event to show itself.
+    static SHOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    fn show_name(profile: Option<&str>) -> Vec<u16> {
+        wide(&format!("Local\\Orbem-show-{}", profile.unwrap_or("main")))
+    }
+    pub fn listen(profile: Option<&str>, show: impl Fn() + Send + 'static) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, show_name(profile).as_ptr()) } as isize;
+        if h == 0 {
+            return;
+        }
+        SHOW.store(h, SeqCst);
+        std::thread::spawn(move || while SHOW.load(SeqCst) == h {
+            if unsafe { WaitForSingleObject(h as Handle, 500) } == 0 {
+                show();
+            }
+        });
+    }
+    /// This copy is ending: a new one has to wait for that and then start by itself.
+    pub fn release() {
+        let h = SHOW.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if h != 0 {
+            unsafe { CloseHandle(h as Handle) };
+        }
     }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -2156,6 +2240,15 @@ mod single_instance {
             let h = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
             if h.is_null() || GetLastError() != 183 {
                 return true; // first copy (or the mutex is unavailable: just run); the handle lives until exit
+            }
+            let ask = OpenEventW(2, 0, show_name(profile).as_ptr()); // EVENT_MODIFY_STATE
+            if !ask.is_null() {
+                AllowSetForegroundWindow(u32::MAX);
+                let asked = SetEvent(ask) != 0;
+                CloseHandle(ask);
+                if asked {
+                    return false;
+                }
             }
             let win = orbem_window(title);
             if !win.is_null() {
@@ -2250,9 +2343,17 @@ fn main() {
             app.manage(state);
             brain::watch(app.handle().clone());
             let handle = app.handle().clone();
+            #[cfg(windows)]
+            {
+                let handle = handle.clone();
+                single_instance::listen(profile.as_deref(), move || background::show_main(&handle));
+            }
+            background::start(&handle, &settings);
             std::thread::spawn(move || {
                 assistant::at_start(&handle, &settings); // first, so the big model takes the room that is left
-                engine.start(&settings);
+                if !settings.lazy_model && !background::quiet_start() {
+                    engine.start(&settings);
+                }
             });
             Ok(())
         })
@@ -2390,14 +2491,26 @@ fn main() {
             assistant::assistant_new,
             assistant::assistant_stop,
             assistant::assistant_ask,
+            assistant::assistant_resume,
+            mail_add,
+            mail_remove,
+            dayflow_state,
+            open_help,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app");
 
     app.run(|handle, event| {
+        if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            if label == "main" && background::keep_running(handle) {
+                api.prevent_close();
+            }
+        }
         // safety net: once the main window is gone, never linger as a windowless process
         if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
             if label == "main" {
+                #[cfg(windows)]
+                single_instance::release();
                 if let Some(bar) = handle.get_webview_window("pcbar") {
                     let _ = bar.close(); // or the app would stay open for it
                 }
@@ -2411,6 +2524,8 @@ fn main() {
             }
         }
         if let tauri::RunEvent::Exit = event {
+            #[cfg(windows)]
+            single_instance::release();
             // release the GPU: shut the inference process down with the app; stop any terminal command
             let st = handle.state::<AppState>();
             for t in st.terminals.lock().unwrap().values() {
